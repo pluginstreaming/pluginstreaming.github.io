@@ -24,9 +24,9 @@ API_CACHE_PREFIX = "filmom_xtream_api_"
 
 def timeout():
     try:
-        return max(5, int(config.get_setting("network_timeout", "18")))
+        return min(8, max(5, int(config.get_setting("network_timeout", "5"))))
     except Exception:
-        return 18
+        return 5
 
 
 def build_query_url(base_url, path="player_api.php", **params):
@@ -56,13 +56,13 @@ def _api_cache_path(url):
 def _api_cache_ttl(url):
     text = (url or "").lower()
     if "get_vod_streams" in text or "get_series" in text:
-        return 60 * 60
+        return 6 * 60 * 60
     if "get_vod_categories" in text or "get_series_categories" in text or "get_live_categories" in text:
         return 12 * 60 * 60
     if "get_vod_info" in text or "get_series_info" in text:
         return 6 * 60 * 60
     if "get_live_streams" in text:
-        return 10 * 60
+        return 30 * 60
     return 5 * 60
 
 

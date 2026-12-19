@@ -34,7 +34,7 @@ sys.modules.setdefault("xbmcaddon", xbmcaddon)
 sys.modules.setdefault("xbmcgui", types.ModuleType("xbmcgui"))
 sys.modules.setdefault("xbmcvfs", types.ModuleType("xbmcvfs"))
 
-from resources.lib import xtream  # noqa: E402
+from resources.lib import auth, xtream  # noqa: E402
 
 
 class FakeResponse(object):
@@ -149,6 +149,39 @@ class ServerStatusTests(unittest.TestCase):
         with mock.patch.object(xtream, "request_json") as request:
             self.assertEqual(xtream.epg_events(""), [])
             request.assert_not_called()
+
+    def test_authenticated_navigation_does_not_refresh_servers_before_interval(self):
+        last = 1000
+        now = last + auth.SERVERS_REFRESH_INTERVAL_SECONDS - 1
+        with mock.patch.object(auth, "_save_success"), \
+                mock.patch.object(auth.config, "has_credentials", return_value=True), \
+                mock.patch.object(auth.config, "get_setting", return_value=str(last)), \
+                mock.patch.object(auth.config, "refresh_servers_from_source") as refresh, \
+                mock.patch.object(auth.time, "time", return_value=now):
+            self.assertTrue(auth._finish_success("cliente", {"id": "1"}, silent=True))
+        refresh.assert_not_called()
+
+    def test_authenticated_navigation_refreshes_servers_at_interval_using_cache(self):
+        last = 1000
+        now = last + auth.SERVERS_REFRESH_INTERVAL_SECONDS
+        with mock.patch.object(auth, "_save_success"), \
+                mock.patch.object(auth.config, "has_credentials", return_value=True), \
+                mock.patch.object(auth.config, "get_setting", return_value=str(last)), \
+                mock.patch.object(auth.config, "set_setting") as set_setting, \
+                mock.patch.object(auth.config, "refresh_servers_from_source", return_value=True) as refresh, \
+                mock.patch.object(auth.time, "time", return_value=now):
+            self.assertTrue(auth._finish_success("cliente", {"id": "1"}, silent=True))
+        refresh.assert_called_once_with(use_cache=True)
+        set_setting.assert_called_once_with(auth.LAST_SERVERS_REFRESH_SETTING, str(now))
+
+    def test_catalog_lists_use_long_cache_and_short_default_timeout(self):
+        self.assertEqual(xtream._api_cache_ttl("?action=get_vod_streams"), 6 * 60 * 60)
+        self.assertEqual(xtream._api_cache_ttl("?action=get_series"), 6 * 60 * 60)
+        self.assertEqual(xtream._api_cache_ttl("?action=get_live_streams"), 30 * 60)
+        self.assertEqual(xtream.timeout(), 5)
+        with mock.patch.object(auth.config, "get_setting", return_value="20"):
+            self.assertEqual(xtream.timeout(), 8)
+            self.assertEqual(auth.config._timeout(), 8)
 
 
 if __name__ == "__main__":

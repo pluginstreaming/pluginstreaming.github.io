@@ -209,9 +209,9 @@ def save_config(data):
 
 def _timeout():
     try:
-        return max(5, int(get_setting("network_timeout", "18") or 18))
+        return min(8, max(5, int(get_setting("network_timeout", "8") or 8)))
     except Exception:
-        return 18
+        return 8
 
 
 def _legacy_url(url):

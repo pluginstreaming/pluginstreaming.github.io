@@ -21,6 +21,8 @@ from resources.lib import config
 AUTH_FILE_NAME = "filmom_auth.json"
 PASSWORD_PROMPT = "DIGITE A SENHA DO CLIENTE"
 POST_LOGIN_REFRESH_SETTING = "filmom_post_login_refresh"
+LAST_SERVERS_REFRESH_SETTING = "filmom_last_servers_refresh"
+SERVERS_REFRESH_INTERVAL_SECONDS = 6 * 60 * 60
 
 
 def _auth_path():
@@ -199,11 +201,19 @@ def _finish_success(password, client, silent=False):
     _save_success(password, client)
     has_servers = config.has_credentials()
     if silent:
-        # Em acessos já autenticados, force a releitura do servers.json para que
-        # mudanças publicadas no GitHub, como troca do servidor 2, sejam aplicadas
-        # sem reinstalar o addon. Se a rede falhar, config preserva o servidor local.
-        refreshed = config.refresh_servers_from_source(use_cache=False)
-        has_servers = refreshed or config.has_credentials()
+        # Não bloquear cada navegação com um download e regravação do servers.json.
+        # A cópia em cache é consultada no máximo a cada seis horas; a ação manual
+        # de busca de servidores offline continua forçando a atualização imediata.
+        try:
+            last_refresh = int(config.get_setting(LAST_SERVERS_REFRESH_SETTING, "0") or "0")
+        except (TypeError, ValueError):
+            last_refresh = 0
+        now = int(time.time())
+        refresh_due = (not has_servers) or (now - last_refresh >= SERVERS_REFRESH_INTERVAL_SECONDS)
+        if refresh_due:
+            config.set_setting(LAST_SERVERS_REFRESH_SETTING, str(now))
+            refreshed = config.refresh_servers_from_source(use_cache=True)
+            has_servers = refreshed or config.has_credentials()
     elif not has_servers:
         has_servers = config.refresh_servers_from_source(use_cache=False)
     if not silent:

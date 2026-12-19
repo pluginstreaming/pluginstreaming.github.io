@@ -38,24 +38,24 @@ def dispatch():
     elif action == "epg_categories":
         ui.epg_categories()
     elif action == "epg_channels":
-        ui.epg_channels(p.get("category_id", ""))
+        ui.epg_channels(p.get("category_id", ""), p.get("page", 0))
     elif action == "epg_channel":
         ui.epg_channel(p.get("stream_id", ""), p.get("title", "Canal"), p.get("thumb", ""))
     elif action == "live_categories":
         ui.live_categories()
     elif action == "live_list":
-        ui.live_list(p.get("category_id", ""))
+        ui.live_list(p.get("category_id", ""), p.get("page", 0))
     elif action == "vod_categories":
         ui.vod_categories()
     elif action == "vod_list":
-        ui.vod_list(p.get("category_id", ""))
+        ui.vod_list(p.get("category_id", ""), p.get("page", 0))
     elif action == "vod_details":
         ui.vod_details(p.get("vod_id", ""), p.get("title", "Filme"), p.get("thumb", ""),
                        p.get("plot_text", p.get("plot", "")), p.get("extension", "mp4"))
     elif action == "series_categories":
         ui.series_categories()
     elif action == "series_list":
-        ui.series_list(p.get("category_id", ""))
+        ui.series_list(p.get("category_id", ""), p.get("page", 0))
     elif action == "series_details":
         ui.series_details(p.get("series_id", ""), p.get("title", "Série"), p.get("thumb", ""),
                           p.get("plot_text", p.get("plot", "")))

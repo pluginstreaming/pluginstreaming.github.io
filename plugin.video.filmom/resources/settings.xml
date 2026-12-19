@@ -15,6 +15,6 @@
     <category label="FILMOM - Atualizações">
         <setting id="github_manifest_url" type="text" label="URL do manifesto público" default="https://raw.githubusercontent.com/brazalvesjr/filmom-dist/main/manifest.json"/>
         <setting id="auto_update" type="bool" label="Verificar atualizações automaticamente" default="true"/>
-        <setting id="network_timeout" type="number" label="Timeout de rede em segundos" default="10"/>
+        <setting id="network_timeout" type="number" label="Timeout de rede em segundos" default="5"/>
     </category>
 </settings>

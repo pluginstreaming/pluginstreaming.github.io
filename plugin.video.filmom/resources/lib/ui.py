@@ -19,6 +19,7 @@ MEDIA = ADDON_PATH + "/resources/media/"
 FANART = ADDON_PATH + "/fanart.jpg"
 DEFAULT_THUMB = MEDIA + "default_thumb.png"
 LOGO = MEDIA + "logo.png"
+PAGE_SIZE = 60
 
 
 def media(name):
@@ -171,6 +172,36 @@ def _catalog_info(sources):
     return info
 
 
+def _page_window(items, page=0):
+    """Limita o número de cartões renderizados para abrir listas grandes rápido."""
+    all_items = list(items or [])
+    total = len(all_items)
+    try:
+        page = max(0, int(page))
+    except (TypeError, ValueError):
+        page = 0
+    page_count = (total + PAGE_SIZE - 1) // PAGE_SIZE
+    if page_count:
+        page = min(page, page_count - 1)
+    else:
+        page = 0
+    start = page * PAGE_SIZE
+    return all_items[start:start + PAGE_SIZE], page, total
+
+
+def _add_page_links(action, page, total, icon, category_id=""):
+    page_count = (total + PAGE_SIZE - 1) // PAGE_SIZE
+    route = {"category_id": category_id} if category_id else {}
+    if page > 0:
+        add_item("PÁGINA ANTERIOR", action, icon, plot="Voltar aos itens anteriores do catálogo.",
+                 page=page - 1, **route)
+    if page + 1 < page_count:
+        first = page * PAGE_SIZE + 1
+        last = min((page + 1) * PAGE_SIZE, total)
+        add_item("PRÓXIMA PÁGINA  (%d–%d de %d)" % (first, last, total), action, icon,
+                 plot="Abrir o próximo grupo de itens do catálogo.", page=page + 1, **route)
+
+
 def home():
     active_server = active_server_number()
     add_item("FILMOM", icon=LOGO, fanart=FANART, plot="Seu cinema e sua TV em um só lugar. Escolha uma área para começar.", folder=False)
@@ -188,8 +219,6 @@ def home():
     add_item("GUIA EPG", "epg_categories", media("icon_live.png"), plot="Abra a programação por canal; o guia consulta o servidor apenas quando você escolhe um canal.")
     add_item("FAVORITOS", "favorites", media("icon_movies.png"), plot="Abrir os favoritos do Kodi.")
     add_item("BUSCAR", "search", media("icon_search.png"), plot="Pesquise em TV ao vivo, filmes e séries.")
-    add_item("ATUALIZAR", "check_update", media("icon_search.png"), plot="Verificar e instalar uma atualização do FILMOM.")
-    add_item("AJUSTES", "settings", media("icon_server.png"), plot="Abrir as configurações do FILMOM.")
     add_item("BUSCAR SERVIDORES OFFLINE", "offline_servers", media("icon_server.png"), plot="Verificar quais servidores habilitados estão indisponíveis.")
     set_view("videos", 500)
 
@@ -283,10 +312,11 @@ def _channel_context(name, stream_id):
     return [("Ver programação EPG", _plugin_command("epg_channel", stream_id=stream_id, title=name))]
 
 
-def live_list(category_id=""):
+def live_list(category_id="", page=0):
     if not require_credentials():
         return
-    for item in xtream.visible_items(xtream.live_streams(category_id or None)):
+    items, page, total = _page_window(xtream.visible_items(xtream.live_streams(category_id or None)), page)
+    for item in items:
         name = item.get("name", "Canal")
         stream_id = item.get("stream_id")
         thumb = item.get("stream_icon") or media("icon_live.png")
@@ -298,13 +328,14 @@ def live_list(category_id=""):
         add_item(name, "play", thumb, FANART, plot, folder=False, playable=True,
                  context_items=_channel_context(name, stream_id),
                  url=url, title=name, thumb=thumb, plot_text=plot, fallback_url=fallback_url)
+    _add_page_links("live_list", page, total, media("icon_live.png"), category_id)
     set_view("videos", 500)
 
 
-def epg_channels(category_id=""):
+def epg_channels(category_id="", page=0):
     if not require_credentials():
         return
-    streams = xtream.visible_items(xtream.live_streams(category_id or None))
+    streams, page, total = _page_window(xtream.visible_items(xtream.live_streams(category_id or None)), page)
     for item in streams:
         name = item.get("name", "Canal")
         stream_id = item.get("stream_id")
@@ -317,6 +348,7 @@ def epg_channels(category_id=""):
                  thumb=thumb, plot_text=plot, info={"genre": item.get("category_name")})
     if not streams:
         add_item("Nenhum canal encontrado", icon=media("icon_live.png"), plot="O servidor não retornou canais para esta lista.", folder=False)
+    _add_page_links("epg_channels", page, total, media("icon_live.png"), category_id)
     set_view("tvshows", 500)
 
 
@@ -367,10 +399,11 @@ def vod_categories():
     set_view("movies", 55)
 
 
-def vod_list(category_id=""):
+def vod_list(category_id="", page=0):
     if not require_credentials():
         return
-    for item in xtream.visible_items(xtream.vod_streams(category_id or None)):
+    items, page, total = _page_window(xtream.visible_items(xtream.vod_streams(category_id or None)), page)
+    for item in items:
         name = item.get("name", "Filme")
         stream_id = item.get("stream_id")
         extension = item.get("container_extension") or "mp4"
@@ -383,6 +416,7 @@ def vod_list(category_id=""):
         add_item(name, "vod_details", poster, fanart, plot, poster=poster, landscape=fanart,
                  info=info, context_items=contexts, vod_id=stream_id, title=name, thumb=poster,
                  plot_text=plot, extension=extension)
+    _add_page_links("vod_list", page, total, media("icon_movies.png"), category_id)
     set_view("movies", 500)
 
 
@@ -417,10 +451,11 @@ def series_categories():
     set_view("tvshows", 55)
 
 
-def series_list(category_id=""):
+def series_list(category_id="", page=0):
     if not require_credentials():
         return
-    for item in xtream.visible_items(xtream.series_list(category_id or None)):
+    items, page, total = _page_window(xtream.visible_items(xtream.series_list(category_id or None)), page)
+    for item in items:
         name = item.get("name", "Série")
         series_id = item.get("series_id")
         poster = item.get("cover") or DEFAULT_THUMB
@@ -430,6 +465,7 @@ def series_list(category_id=""):
         add_item(name, "series_details", poster, fanart, plot, poster=poster, landscape=fanart,
                  info=_catalog_info([item]), context_items=contexts,
                  series_id=series_id, title=name, thumb=poster, plot_text=plot)
+    _add_page_links("series_list", page, total, media("icon_series.png"), category_id)
     set_view("tvshows", 500)
 
 

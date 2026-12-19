@@ -129,6 +129,23 @@ class OfflineServerListTests(unittest.TestCase):
         self.assertTrue(play.startswith("PlayMedia("))
         self.assertIn("action=play", play)
 
+    def test_home_omits_update_and_settings_icons(self):
+        with mock.patch.object(config, "get_active_credentials", return_value={"number": "3"}):
+            ui.home()
+        self.assertIn("TV AO VIVO", _DIRECTORY_ITEMS)
+        self.assertIn("FILMES", _DIRECTORY_ITEMS)
+        self.assertIn("SÉRIES", _DIRECTORY_ITEMS)
+        self.assertFalse(any("ATUALIZAR" in label or "AJUSTES" in label for label in _DIRECTORY_ITEMS))
+
+    def test_catalog_lists_are_split_into_sixty_item_pages(self):
+        values = list(range(137))
+        first, page, total = ui._page_window(values, 0)
+        second, page_two, total_two = ui._page_window(values, 1)
+        last, page_last, total_last = ui._page_window(values, 99)
+        self.assertEqual((len(first), page, total), (60, 0, 137))
+        self.assertEqual((second[0], second[-1], page_two, total_two), (60, 119, 1, 137))
+        self.assertEqual((last, page_last, total_last), (values[120:], 2, 137))
+
 
 if __name__ == "__main__":
     unittest.main()
