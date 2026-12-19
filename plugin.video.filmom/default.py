@@ -30,6 +30,17 @@ def dispatch():
         ui.server_menu()
     elif action == "offline_servers":
         ui.find_offline_servers()
+    elif action == "settings":
+        ui.open_settings()
+        ui.home()
+    elif action == "favorites":
+        ui.show_favorites()
+    elif action == "epg_categories":
+        ui.epg_categories()
+    elif action == "epg_channels":
+        ui.epg_channels(p.get("category_id", ""))
+    elif action == "epg_channel":
+        ui.epg_channel(p.get("stream_id", ""), p.get("title", "Canal"), p.get("thumb", ""))
     elif action == "live_categories":
         ui.live_categories()
     elif action == "live_list":
@@ -38,10 +49,16 @@ def dispatch():
         ui.vod_categories()
     elif action == "vod_list":
         ui.vod_list(p.get("category_id", ""))
+    elif action == "vod_details":
+        ui.vod_details(p.get("vod_id", ""), p.get("title", "Filme"), p.get("thumb", ""),
+                       p.get("plot_text", p.get("plot", "")), p.get("extension", "mp4"))
     elif action == "series_categories":
         ui.series_categories()
     elif action == "series_list":
         ui.series_list(p.get("category_id", ""))
+    elif action == "series_details":
+        ui.series_details(p.get("series_id", ""), p.get("title", "Série"), p.get("thumb", ""),
+                          p.get("plot_text", p.get("plot", "")))
     elif action == "series_seasons":
         ui.series_seasons(p.get("series_id", ""), p.get("title", ""), p.get("thumb", ""), p.get("plot_text", p.get("plot", "")))
     elif action == "series_episodes":
@@ -49,8 +66,7 @@ def dispatch():
     elif action == "search":
         ui.search()
     elif action == "check_update":
-        updater.check_interactive(force=True)
-        ui.home()
+        ui.check_update()
     elif action == "play":
         ui.play(p.get("url", ""), p.get("title", "FILMOM"), p.get("thumb", ""), p.get("plot_text", p.get("plot", "")), p.get("fallback_url", ""))
     else:

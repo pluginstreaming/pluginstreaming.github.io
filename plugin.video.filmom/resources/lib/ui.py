@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Interface Kodi do FILMOM, com navegação inspirada em serviços de streaming."""
+"""Interface Kodi do FILMOM, com catálogo visual e programação sob demanda."""
 
 from __future__ import absolute_import, unicode_literals
 
@@ -18,6 +18,7 @@ ADDON_PATH = config.ADDON.getAddonInfo("path")
 MEDIA = ADDON_PATH + "/resources/media/"
 FANART = ADDON_PATH + "/fanart.jpg"
 DEFAULT_THUMB = MEDIA + "default_thumb.png"
+LOGO = MEDIA + "logo.png"
 
 
 def media(name):
@@ -30,29 +31,80 @@ def build_url(action, **kwargs):
     return BASE_URL + "?" + urllib.parse.urlencode(params)
 
 
+def _plugin_command(action, operation="Container.Update", **kwargs):
+    """Executa navegação Kodi para uma rota de plugin em menu de contexto."""
+    return "%s(%s)" % (operation, build_url(action, **kwargs))
+
+
 def set_view(content="videos", view_mode=55):
     xbmcplugin.setContent(HANDLE, content)
-    xbmc.executebuiltin("Container.SetViewMode(%s)" % view_mode)
+    try:
+        # O identificador e a composição efetiva do modo dependem da skin instalada.
+        xbmc.executebuiltin("Container.SetViewMode(%s)" % view_mode)
+    except Exception:
+        pass
 
 
-def add_item(label, action=None, icon=None, fanart=None, plot="", folder=True, playable=False, **params):
+def _safe_info(label, plot="", mediatype="video", info=None):
+    result = {"title": clean_label(label), "plot": plot or "Informações não enviadas pelo servidor.", "mediatype": mediatype}
+    for key in ("year", "genre", "rating", "duration", "director", "cast", "tagline", "season", "episode", "mpaa"):
+        value = (info or {}).get(key)
+        if value in (None, "", [], {}):
+            continue
+        if key == "year":
+            try:
+                value = int(value)
+            except (TypeError, ValueError):
+                continue
+        elif key == "rating":
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                continue
+        elif key == "duration":
+            try:
+                value = int(value)
+            except (TypeError, ValueError):
+                continue
+        elif key == "cast" and isinstance(value, str):
+            value = [name.strip() for name in value.split(",") if name.strip()]
+        result[key] = value
+    return result
+
+
+def add_item(label, action=None, icon=None, fanart=None, plot="", folder=True, playable=False,
+             poster=None, landscape=None, info=None, mediatype="video", context_items=None, **params):
+    """Cria um item com arte e metadados para a view escolhida pela skin Kodi."""
     url = build_url(action, **params) if action else ""
     list_item = xbmcgui.ListItem(label=label)
     art = icon or DEFAULT_THUMB
-    list_item.setArt({"icon": art, "thumb": art, "poster": art, "fanart": fanart or FANART})
-    list_item.setInfo("video", {
-        "title": clean_label(label),
-        "plot": plot or "Sinopse não informada pelo servidor.",
-        "mediatype": "video"
+    backdrop = fanart or FANART
+    list_item.setArt({
+        "icon": art,
+        "thumb": art,
+        "poster": poster or art,
+        "landscape": landscape or art,
+        "fanart": backdrop,
+        "clearart": LOGO,
     })
+    list_item.setInfo("video", _safe_info(label, plot, mediatype, info))
     if playable:
         list_item.setProperty("IsPlayable", "true")
         player.add_context_play_properties(list_item, params.get("url", ""))
+    if context_items:
+        try:
+            list_item.addContextMenuItems(context_items)
+        except (AttributeError, TypeError):
+            pass
     xbmcplugin.addDirectoryItem(HANDLE, url, list_item, isFolder=folder)
+    return list_item
 
 
 def clean_label(label):
-    return (label or "").replace("[COLOR gold]", "").replace("[/COLOR]", "").replace("[B]", "").replace("[/B]", "")
+    text = label or ""
+    for token in ("[COLOR gold]", "[COLOR red]", "[COLOR green]", "[B]", "[/B]", "[/COLOR]"):
+        text = text.replace(token, "")
+    return text
 
 
 def active_server_number():
@@ -68,14 +120,77 @@ def require_credentials():
     return config.has_credentials()
 
 
+def _first_art(value, fallback):
+    if isinstance(value, (list, tuple)):
+        value = next((entry for entry in value if entry), None)
+    return value or fallback
+
+
+def _item_backdrop(item, fallback=None):
+    return _first_art(item.get("backdrop_path") or item.get("backdrop") or item.get("backdrop_image"), fallback or FANART)
+
+
+def _detail_sources(payload):
+    """Retorna os blocos info/data conhecidos sem presumir um schema Xtream fixo."""
+    if not isinstance(payload, dict):
+        return []
+    sources = []
+    for key in ("info", "movie_data", "series_data", "data"):
+        value = payload.get(key)
+        if isinstance(value, dict):
+            sources.append(value)
+    sources.append(payload)
+    return sources
+
+
+def _first_value(sources, *keys):
+    for source in sources:
+        for key in keys:
+            value = source.get(key)
+            if value not in (None, "", [], {}):
+                return value
+    return None
+
+
+def _catalog_info(sources):
+    info = {}
+    aliases = {
+        "year": ("year", "releasedate", "release_date"),
+        "genre": ("genre",),
+        "rating": ("rating", "rating_5based"),
+        "duration": ("duration_secs", "duration"),
+        "director": ("director",),
+        "cast": ("cast", "actors"),
+        "tagline": ("tagline",),
+        "mpaa": ("mpaa", "certificate"),
+    }
+    for target, keys in aliases.items():
+        value = _first_value(sources, *keys)
+        if value is not None:
+            info[target] = value
+    return info
+
+
 def home():
     active_server = active_server_number()
-    add_item("[COLOR gold][B]TROCA DE SERVIDOR[/B][/COLOR] - [ATIVO] %s" % active_server, "servers", media("icon_server.png"), plot="Selecione o servidor ativo por número, sem exibir dados de conta na interface.")
-    add_item("BUSCAR SERVIDORES OFFLINE", "offline_servers", media("icon_server.png"), plot="Verifica todos os servidores habilitados e mostra os que não respondem.")
-    add_item("TV AO VIVO", "live_categories", media("icon_live.png"), plot="Canais ao vivo organizados por categoria, com capa e sinopse quando enviados pelo servidor.")
-    add_item("FILMES", "vod_categories", media("icon_movies.png"), plot="Catálogo de filmes com posters, informações e sinopse em visual moderno.")
-    add_item("SÉRIES", "series_categories", media("icon_series.png"), plot="Séries, temporadas e episódios com metadados e descrição.")
-    add_item("BUSCA", "search", media("icon_search.png"), plot="Pesquise em TV ao vivo, filmes e séries de forma unificada.")
+    add_item("FILMOM", icon=LOGO, fanart=FANART, plot="Seu cinema e sua TV em um só lugar. Escolha uma área para começar.", folder=False)
+    add_item("[COLOR gold][B]TROCAR SERVIDOR[/B][/COLOR]  •  ATIVO: %s" % active_server,
+             "servers", media("icon_server.png"), plot="Selecione outro servidor cadastrado. O servidor ativo aparece nesta tela.")
+    add_item("TV AO VIVO", "live_categories", media("hero_live.jpg"), FANART,
+             "Canais ao vivo organizados por categoria. Consulte a programação EPG de cada canal quando disponível.",
+             landscape=media("hero_live.jpg"))
+    add_item("FILMES", "vod_categories", media("hero_movies.jpg"), FANART,
+             "Explore os filmes do servidor com capas, sinopses e informações adicionais quando fornecidas.",
+             landscape=media("hero_movies.jpg"))
+    add_item("SÉRIES", "series_categories", media("hero_series.jpg"), FANART,
+             "Encontre séries, temporadas e episódios com capas e sinopses quando fornecidas.",
+             landscape=media("hero_series.jpg"))
+    add_item("GUIA EPG", "epg_categories", media("icon_live.png"), plot="Abra a programação por canal; o guia consulta o servidor apenas quando você escolhe um canal.")
+    add_item("FAVORITOS", "favorites", media("icon_movies.png"), plot="Abrir os favoritos do Kodi.")
+    add_item("BUSCAR", "search", media("icon_search.png"), plot="Pesquise em TV ao vivo, filmes e séries.")
+    add_item("ATUALIZAR", "check_update", media("icon_search.png"), plot="Verificar e instalar uma atualização do FILMOM.")
+    add_item("AJUSTES", "settings", media("icon_server.png"), plot="Abrir as configurações do FILMOM.")
+    add_item("BUSCAR SERVIDORES OFFLINE", "offline_servers", media("icon_server.png"), plot="Verificar quais servidores habilitados estão indisponíveis.")
     set_view("videos", 500)
 
 
@@ -141,16 +256,31 @@ def player_menu():
     home()
 
 
-def live_categories():
+def live_categories(epg=False):
     if not require_credentials():
         return
     categories = xtream.visible_items(xtream.live_categories())
-    add_item("[COLOR gold]TODOS OS CANAIS[/COLOR]", "live_list", media("icon_live.png"), plot="Todos os canais ao vivo disponíveis no servidor ativo.")
+    if epg:
+        add_item("[COLOR gold]TODOS OS CANAIS — GUIA EPG[/COLOR]", "epg_channels", media("icon_live.png"),
+                 plot="Selecione um canal para consultar a programação enviada pelo servidor.")
+    else:
+        add_item("[COLOR gold]TODOS OS CANAIS[/COLOR]", "live_list", media("icon_live.png"),
+                 plot="Todos os canais ao vivo disponíveis no servidor ativo.")
     for cat in categories:
         name = cat.get("category_name", "Categoria")
         cat_id = cat.get("category_id", "")
-        add_item(name, "live_list", media("icon_live.png"), plot="Categoria de TV ao vivo: %s." % name, category_id=cat_id)
+        action = "epg_channels" if epg else "live_list"
+        add_item(name, action, media("icon_live.png"), plot=("Categoria de programação: %s." if epg else "Categoria de TV ao vivo: %s.") % name,
+                 category_id=cat_id)
     set_view("tvshows", 55)
+
+
+def epg_categories():
+    live_categories(epg=True)
+
+
+def _channel_context(name, stream_id):
+    return [("Ver programação EPG", _plugin_command("epg_channel", stream_id=stream_id, title=name))]
 
 
 def live_list(category_id=""):
@@ -159,23 +289,81 @@ def live_list(category_id=""):
     for item in xtream.visible_items(xtream.live_streams(category_id or None)):
         name = item.get("name", "Canal")
         stream_id = item.get("stream_id")
-        extension = "ts"
         thumb = item.get("stream_icon") or media("icon_live.png")
-        plot = xtream.content_plot(item, "Canal ao vivo: %s. Sinopse detalhada não fornecida pelo servidor." % name)
-        url = xtream.live_play_url(stream_id, extension)
+        program = item.get("current_program") or item.get("epg_title") or item.get("now_playing")
+        base_plot = xtream.content_plot(item, "Canal ao vivo: %s." % name)
+        plot = ("Agora: %s\n\n%s" % (program, base_plot)) if program else base_plot
+        url = xtream.live_play_url(stream_id, "ts")
         fallback_url = xtream.live_play_url(stream_id, "m3u8")
-        add_item(name, "play", thumb, FANART, plot, folder=False, playable=True, url=url, title=name, thumb=thumb, plot_text=plot, fallback_url=fallback_url)
-    set_view("videos", 55)
+        add_item(name, "play", thumb, FANART, plot, folder=False, playable=True,
+                 context_items=_channel_context(name, stream_id),
+                 url=url, title=name, thumb=thumb, plot_text=plot, fallback_url=fallback_url)
+    set_view("videos", 500)
+
+
+def epg_channels(category_id=""):
+    if not require_credentials():
+        return
+    streams = xtream.visible_items(xtream.live_streams(category_id or None))
+    for item in streams:
+        name = item.get("name", "Canal")
+        stream_id = item.get("stream_id")
+        thumb = item.get("stream_icon") or media("icon_live.png")
+        program = item.get("current_program") or item.get("epg_title") or item.get("now_playing")
+        plot = xtream.content_plot(item, "Selecione este canal para consultar agora e os próximos programas quando o EPG estiver disponível.")
+        if program:
+            plot = "Agora: %s\n\n%s" % (program, plot)
+        add_item(name, "epg_channel", thumb, _item_backdrop(item), plot, stream_id=stream_id, title=name,
+                 thumb=thumb, plot_text=plot, info={"genre": item.get("category_name")})
+    if not streams:
+        add_item("Nenhum canal encontrado", icon=media("icon_live.png"), plot="O servidor não retornou canais para esta lista.", folder=False)
+    set_view("tvshows", 500)
+
+
+def epg_channel(stream_id="", title="Canal", thumb=""):
+    if not require_credentials():
+        return
+    channel_thumb = thumb or media("icon_live.png")
+    if stream_id:
+        live_url = xtream.live_play_url(stream_id, "ts")
+        fallback_url = xtream.live_play_url(stream_id, "m3u8")
+        add_item("[COLOR gold][B]ASSISTIR: %s[/B][/COLOR]" % title, "play", channel_thumb, FANART,
+                 "Reproduzir este canal ao vivo.", folder=False, playable=True,
+                 url=live_url, title=title, thumb=channel_thumb,
+                 plot_text="Canal ao vivo: %s" % title, fallback_url=fallback_url)
+    events = xtream.epg_events(stream_id, limit=8) if stream_id else []
+    if not events:
+        add_item("Programação indisponível", icon=channel_thumb, plot="O servidor não forneceu dados EPG para este canal.", folder=False)
+        set_view("episodes", 55)
+        return
+    add_item("Programação de %s" % title, icon=channel_thumb, fanart=FANART,
+             plot="Programação fornecida pelo servidor Xtream.", folder=False)
+    for event in events:
+        name = event.get("title") or event.get("name") or "Programa"
+        start = event.get("start") or event.get("start_time") or event.get("start_timestamp")
+        end = event.get("end") or event.get("stop") or event.get("end_timestamp")
+        if start and end:
+            label = "%s  |  %s–%s" % (start, end, name)
+        elif start:
+            label = "%s  |  %s" % (start, name)
+        else:
+            label = name
+        description = event.get("description") or event.get("plot") or "Descrição não informada pelo servidor."
+        add_item(label, icon=channel_thumb, plot=str(description), folder=False,
+                 info={"genre": event.get("category")})
+    set_view("episodes", 55)
 
 
 def vod_categories():
     if not require_credentials():
         return
     categories = xtream.visible_items(xtream.vod_categories())
-    add_item("[COLOR gold]TODOS OS FILMES[/COLOR]", "vod_list", media("icon_movies.png"), plot="Todos os filmes disponíveis no servidor ativo.")
+    add_item("[COLOR gold]TODOS OS FILMES[/COLOR]", "vod_list", media("hero_movies.jpg"),
+             plot="Todos os filmes disponíveis no servidor ativo.", landscape=media("hero_movies.jpg"))
     for cat in categories:
         name = cat.get("category_name", "Categoria")
-        add_item(name, "vod_list", media("icon_movies.png"), plot="Categoria de filmes: %s." % name, category_id=cat.get("category_id", ""))
+        add_item(name, "vod_list", media("icon_movies.png"), plot="Categoria de filmes: %s." % name,
+                 category_id=cat.get("category_id", ""))
     set_view("movies", 55)
 
 
@@ -186,10 +374,33 @@ def vod_list(category_id=""):
         name = item.get("name", "Filme")
         stream_id = item.get("stream_id")
         extension = item.get("container_extension") or "mp4"
-        thumb = item.get("stream_icon") or item.get("cover") or DEFAULT_THUMB
-        plot = xtream.content_plot(item, "Filme: %s. A sinopse completa não foi enviada pelo servidor." % name)
-        url = xtream.movie_play_url(stream_id, extension)
-        add_item(name, "play", thumb, FANART, plot, folder=False, playable=True, url=url, title=name, thumb=thumb, plot_text=plot)
+        poster = item.get("stream_icon") or item.get("cover") or DEFAULT_THUMB
+        fanart = _item_backdrop(item)
+        plot = xtream.content_plot(item, "Selecione para abrir a ficha do filme. A sinopse completa pode estar disponível nos detalhes enviados pelo servidor.")
+        info = _catalog_info([item])
+        play_url = xtream.movie_play_url(stream_id, extension)
+        contexts = [("Reproduzir agora", _plugin_command("play", "PlayMedia", url=play_url, title=name, thumb=poster, plot_text=plot))]
+        add_item(name, "vod_details", poster, fanart, plot, poster=poster, landscape=fanart,
+                 info=info, context_items=contexts, vod_id=stream_id, title=name, thumb=poster,
+                 plot_text=plot, extension=extension)
+    set_view("movies", 500)
+
+
+def vod_details(vod_id="", title="Filme", thumb="", plot="", extension="mp4"):
+    if not require_credentials():
+        return
+    payload = xtream.vod_info(vod_id) if vod_id else {}
+    sources = _detail_sources(payload)
+    poster = _first_value(sources, "movie_image", "cover", "stream_icon") or thumb or DEFAULT_THUMB
+    fanart = _item_backdrop({"backdrop_path": _first_value(sources, "backdrop_path", "backdrop", "backdrop_image")}, FANART)
+    full_plot = _first_value(sources, "plot", "description", "overview") or xtream.content_plot({"plot": plot}, "Sinopse não enviada pelo servidor.")
+    display_title = _first_value(sources, "name", "title") or title
+    info = _catalog_info(sources)
+    add_item(display_title, icon=poster, poster=poster, landscape=fanart, fanart=fanart,
+             plot=str(full_plot), folder=False, info=info)
+    url = xtream.movie_play_url(vod_id, extension) if vod_id else ""
+    add_item("[COLOR gold][B]REPRODUZIR FILME[/B][/COLOR]", "play", poster, fanart, str(full_plot),
+             folder=False, playable=True, url=url, title=display_title, thumb=poster, plot_text=str(full_plot))
     set_view("movies", 55)
 
 
@@ -197,10 +408,12 @@ def series_categories():
     if not require_credentials():
         return
     categories = xtream.visible_items(xtream.series_categories())
-    add_item("[COLOR gold]TODAS AS SÉRIES[/COLOR]", "series_list", media("icon_series.png"), plot="Todas as séries disponíveis no servidor ativo.")
+    add_item("[COLOR gold]TODAS AS SÉRIES[/COLOR]", "series_list", media("hero_series.jpg"),
+             plot="Todas as séries disponíveis no servidor ativo.", landscape=media("hero_series.jpg"))
     for cat in categories:
         name = cat.get("category_name", "Categoria")
-        add_item(name, "series_list", media("icon_series.png"), plot="Categoria de séries: %s." % name, category_id=cat.get("category_id", ""))
+        add_item(name, "series_list", media("icon_series.png"), plot="Categoria de séries: %s." % name,
+                 category_id=cat.get("category_id", ""))
     set_view("tvshows", 55)
 
 
@@ -210,13 +423,31 @@ def series_list(category_id=""):
     for item in xtream.visible_items(xtream.series_list(category_id or None)):
         name = item.get("name", "Série")
         series_id = item.get("series_id")
-        thumb = item.get("cover") or DEFAULT_THUMB
-        fanart = FANART
-        backdrop = item.get("backdrop_path")
-        if isinstance(backdrop, list) and backdrop:
-            fanart = backdrop[0]
-        plot = xtream.content_plot(item, "Série: %s. A sinopse completa não foi enviada pelo servidor." % name)
-        add_item(name, "series_seasons", thumb, fanart, plot, series_id=series_id, title=name, thumb=thumb, plot_text=plot)
+        poster = item.get("cover") or DEFAULT_THUMB
+        fanart = _item_backdrop(item)
+        plot = xtream.content_plot(item, "Selecione para abrir a ficha da série. A sinopse completa pode estar disponível nos detalhes do servidor.")
+        contexts = [("Ver temporadas", _plugin_command("series_seasons", series_id=series_id, title=name, thumb=poster, plot_text=plot))]
+        add_item(name, "series_details", poster, fanart, plot, poster=poster, landscape=fanart,
+                 info=_catalog_info([item]), context_items=contexts,
+                 series_id=series_id, title=name, thumb=poster, plot_text=plot)
+    set_view("tvshows", 500)
+
+
+def series_details(series_id="", title="Série", thumb="", plot=""):
+    if not require_credentials():
+        return
+    payload = xtream.series_info(series_id) if series_id else {}
+    sources = _detail_sources(payload)
+    show_info = payload.get("info", {}) if isinstance(payload, dict) else {}
+    poster = _first_value(sources, "cover", "movie_image", "stream_icon") or thumb or DEFAULT_THUMB
+    fanart = _item_backdrop({"backdrop_path": _first_value(sources, "backdrop_path", "backdrop", "backdrop_image")}, FANART)
+    full_plot = _first_value(sources, "plot", "description", "overview") or xtream.content_plot({"plot": plot}, "Sinopse não enviada pelo servidor.")
+    display_title = _first_value(sources, "name", "title") or title
+    info = _catalog_info(sources)
+    add_item(display_title, icon=poster, poster=poster, landscape=fanart, fanart=fanart,
+             plot=str(full_plot), folder=False, info=info)
+    add_item("[COLOR gold][B]VER TEMPORADAS E EPISÓDIOS[/B][/COLOR]", "series_seasons", poster, fanart,
+             str(full_plot), series_id=series_id, title=display_title, thumb=poster, plot_text=str(full_plot))
     set_view("tvshows", 55)
 
 
@@ -227,8 +458,11 @@ def series_seasons(series_id="", title="", thumb="", plot=""):
     episodes = info.get("episodes", {}) if isinstance(info, dict) else {}
     show_info = info.get("info", {}) if isinstance(info, dict) else {}
     show_plot = show_info.get("plot") or plot or "Sinopse da série não informada pelo servidor."
+    show_thumb = show_info.get("cover") or show_info.get("movie_image") or thumb or DEFAULT_THUMB
     for season in sorted(episodes.keys(), key=lambda value: int(value) if str(value).isdigit() else 999):
-        add_item("Temporada %s" % season, "series_episodes", thumb or show_info.get("cover") or DEFAULT_THUMB, FANART, show_plot, series_id=series_id, season=season, title=title, thumb=thumb or show_info.get("cover") or DEFAULT_THUMB, plot_text=show_plot)
+        add_item("Temporada %s" % season, "series_episodes", show_thumb, _item_backdrop(show_info), show_plot,
+                 poster=show_thumb, landscape=_item_backdrop(show_info), series_id=series_id, season=season,
+                 title=title, thumb=show_thumb, plot_text=show_plot)
     set_view("seasons", 55)
 
 
@@ -245,8 +479,10 @@ def series_episodes(series_id="", season="", title="", thumb="", plot=""):
         ep_thumb = ep_info.get("movie_image") or thumb or DEFAULT_THUMB
         ep_plot = ep_info.get("plot") or plot or "Episódio de %s. Sinopse não enviada pelo servidor." % title
         url = xtream.series_play_url(stream_id, extension)
-        add_item(ep_title, "play", ep_thumb, FANART, ep_plot, folder=False, playable=True, url=url, title=ep_title, thumb=ep_thumb, plot_text=ep_plot)
-    set_view("episodes", 55)
+        add_item(ep_title, "play", ep_thumb, _item_backdrop(ep_info), ep_plot, folder=False,
+                 playable=True, poster=ep_thumb, landscape=_item_backdrop(ep_info), info=_catalog_info([ep_info]),
+                 url=url, title=ep_title, thumb=ep_thumb, plot_text=ep_plot)
+    set_view("episodes", 500)
 
 
 def search():
@@ -261,19 +497,38 @@ def search():
             url = xtream.live_play_url(item.get("stream_id"), "ts")
             fallback_url = xtream.live_play_url(item.get("stream_id"), "m3u8")
             thumb = item.get("stream_icon") or media("icon_live.png")
+            plot = xtream.content_plot(item, "Canal ao vivo encontrado na busca.")
+            add_item("[TV] %s" % name, "play", thumb, FANART, plot, folder=False, playable=True,
+                     context_items=_channel_context(name, item.get("stream_id")),
+                     url=url, title=name, thumb=thumb, plot_text=plot, fallback_url=fallback_url)
         elif kind == "movie":
-            url = xtream.movie_play_url(item.get("stream_id"), item.get("container_extension") or "mp4")
-            thumb = item.get("stream_icon") or DEFAULT_THUMB
+            thumb = item.get("stream_icon") or item.get("cover") or DEFAULT_THUMB
+            plot = xtream.content_plot(item, "Filme encontrado na busca.")
+            add_item("[FILME] %s" % name, "vod_details", thumb, _item_backdrop(item), plot,
+                     poster=thumb, landscape=_item_backdrop(item), vod_id=item.get("stream_id"),
+                     title=name, thumb=thumb, plot_text=plot,
+                     extension=item.get("container_extension") or "mp4")
         else:
             thumb = item.get("cover") or DEFAULT_THUMB
-            add_item("[SÉRIE] %s" % name, "series_seasons", thumb, FANART, xtream.content_plot(item, "Resultado de série encontrado na busca."), series_id=item.get("series_id"), title=name, thumb=thumb, plot_text=xtream.content_plot(item, "Resultado de série encontrado na busca."))
-            continue
-        plot = xtream.content_plot(item, "Resultado encontrado na busca FILMOM.")
-        route_params = {"url": url, "title": name, "thumb": thumb, "plot_text": plot}
-        if kind == "live":
-            route_params["fallback_url"] = fallback_url
-        add_item("[%s] %s" % (kind.upper(), name), "play", thumb, FANART, plot, folder=False, playable=True, **route_params)
-    set_view("videos", 55)
+            plot = xtream.content_plot(item, "Série encontrada na busca.")
+            add_item("[SÉRIE] %s" % name, "series_details", thumb, _item_backdrop(item), plot,
+                     poster=thumb, landscape=_item_backdrop(item), series_id=item.get("series_id"),
+                     title=name, thumb=thumb, plot_text=plot)
+    set_view("videos", 500)
+
+
+def show_favorites():
+    xbmc.executebuiltin("ActivateWindow(Favourites)")
+
+
+def open_settings():
+    config.ADDON.openSettings()
+
+
+def check_update():
+    from resources.lib import updater
+    updater.check_interactive(force=True)
+    home()
 
 
 def play(url="", title="FILMOM", thumb="", plot="", fallback_url=""):

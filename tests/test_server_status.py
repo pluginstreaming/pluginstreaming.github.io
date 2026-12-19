@@ -113,6 +113,43 @@ class ServerStatusTests(unittest.TestCase):
             self.assertEqual(xtream.check_server_status(server(password="")), "unknown")
             request.assert_not_called()
 
+    def test_epg_events_normalizes_common_xtream_payload(self):
+        encoded_title = base64.b64encode("Jornal da Noite".encode("utf-8")).decode("ascii")
+        encoded_description = base64.b64encode("Resumo do programa".encode("utf-8")).decode("ascii")
+        payload = [{"title": encoded_title, "description": encoded_description, "start": "19:30", "end": "20:00"}]
+        with mock.patch.object(xtream, "api_url", return_value="https://media.example.test/player_api.php?action=get_short_epg") as api, \
+                mock.patch.object(xtream, "request_json", return_value=payload) as request:
+            events = xtream.epg_events("77", limit=2)
+
+        self.assertEqual(events, [{"title": "Jornal da Noite", "description": "Resumo do programa",
+                                   "start": "19:30", "end": "20:00", "category": ""}])
+        api.assert_called_once_with("get_short_epg", stream_id="77", limit=2)
+        request.assert_called_once_with("https://media.example.test/player_api.php?action=get_short_epg", silent=True)
+
+    def test_epg_events_tolerates_provider_without_epg(self):
+        with mock.patch.object(xtream, "api_url", return_value="https://media.example.test/player_api.php"), \
+                mock.patch.object(xtream, "request_json", return_value={"epg_listings": []}):
+            self.assertEqual(xtream.epg_events("77"), [])
+
+    def test_epg_events_falls_back_to_simple_data_table(self):
+        def endpoint(action, **_kwargs):
+            return "https://media.example.test/" + action
+
+        fallback = {"epg_listings": [{"title": "Filme da noite", "start": "20:00", "stop": "22:00"}]}
+        with mock.patch.object(xtream, "api_url", side_effect=endpoint), \
+                mock.patch.object(xtream, "request_json", side_effect=[[], fallback]) as request:
+            events = xtream.epg_events("77")
+
+        self.assertEqual(events[0]["title"], "Filme da noite")
+        self.assertEqual(events[0]["start"], "20:00")
+        self.assertEqual(events[0]["end"], "22:00")
+        self.assertEqual(request.call_count, 2)
+
+    def test_epg_events_without_channel_id_does_not_make_request(self):
+        with mock.patch.object(xtream, "request_json") as request:
+            self.assertEqual(xtream.epg_events(""), [])
+            request.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

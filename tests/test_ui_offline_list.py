@@ -121,6 +121,14 @@ class OfflineServerListTests(unittest.TestCase):
             "[COLOR green][B]3[/B][/COLOR]",
         ])
 
+    def test_context_commands_use_kodi_navigation_and_playback_operations(self):
+        navigate = ui._plugin_command("series_seasons", series_id="12")
+        play = ui._plugin_command("play", "PlayMedia", url="https://media.test/movie/1.mp4")
+        self.assertTrue(navigate.startswith("Container.Update("))
+        self.assertIn("action=series_seasons", navigate)
+        self.assertTrue(play.startswith("PlayMedia("))
+        self.assertIn("action=play", play)
+
 
 if __name__ == "__main__":
     unittest.main()

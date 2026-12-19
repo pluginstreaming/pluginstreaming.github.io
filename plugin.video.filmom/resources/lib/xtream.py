@@ -4,6 +4,7 @@
 from __future__ import absolute_import, unicode_literals
 
 import hashlib
+import base64
 import json
 import os
 import socket
@@ -105,7 +106,12 @@ def request_json(url, silent=False):
         _write_api_cache(url, data)
         return data
     except (urllib.error.URLError, urllib.error.HTTPError, ValueError, socket.timeout) as exc:
-        xbmc.log("[FILMOM] Falha de API: %s | %s" % (url, exc), xbmc.LOGWARNING)
+        # URLs da Player API carregam usuário e senha na query string: nunca
+        # registrar URL, query, nem o texto cru da exceção no log do Kodi.
+        parsed = urllib.parse.urlsplit(url)
+        action = urllib.parse.parse_qs(parsed.query).get("action", ["account"])[0]
+        xbmc.log("[FILMOM] Falha de API no host %s (ação %s; %s)" %
+                 (parsed.hostname or "servidor", action, type(exc).__name__), xbmc.LOGWARNING)
         stale = _read_api_cache(url, allow_stale=True)
         if stale is not None:
             return stale
@@ -184,6 +190,78 @@ def live_streams(category_id=None):
         params["category_id"] = category_id
     data = request_json(api_url("get_live_streams", **params))
     return data if isinstance(data, list) else []
+
+
+def _epg_text(value):
+    """Tenta decodificar texto EPG Base64 sem alterar strings legíveis normais."""
+    if not isinstance(value, str) or not value:
+        return value or ""
+    try:
+        decoded = base64.b64decode(value.encode("ascii"), validate=True).decode("utf-8", "replace").strip()
+    except (UnicodeEncodeError, ValueError, TypeError):
+        return value
+    if decoded and all(character.isprintable() or character in "\r\n\t" for character in decoded):
+        return decoded
+    return value
+
+
+def _epg_clock(value, timestamp=None):
+    """Converte timestamps Unix para hora local Kodi e preserva texto do servidor."""
+    candidate = timestamp or value
+    try:
+        numeric = int(float(candidate))
+        if numeric > 0:
+            return time.strftime("%H:%M", time.localtime(numeric))
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
+    text = str(value or "").strip()
+    if len(text) >= 16 and text[10] in (" ", "T"):
+        return text[11:16]
+    return text
+
+
+def _epg_entries(data):
+    entries = data if isinstance(data, list) else []
+    if isinstance(data, dict):
+        for key in ("epg_listings", "listings", "programs", "epg", "data"):
+            if isinstance(data.get(key), list):
+                entries = data[key]
+                break
+    return entries
+
+
+def epg_events(stream_id, limit=8):
+    """Consulta EPG curto apenas para o canal escolhido; ausências/erros são opcionais."""
+    if not stream_id:
+        return []
+    try:
+        limit = max(1, min(20, int(limit)))
+    except (TypeError, ValueError):
+        limit = 8
+    data = request_json(api_url("get_short_epg", stream_id=stream_id, limit=limit), silent=True)
+    entries = _epg_entries(data)
+    if not entries:
+        # Alguns provedores suportam apenas a tabela simples do Player API.
+        data = request_json(api_url("get_simple_data_table", stream_id=stream_id), silent=True)
+        entries = _epg_entries(data)
+    result = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        start_ts = entry.get("start_timestamp") or entry.get("start_ts")
+        end_ts = entry.get("stop_timestamp") or entry.get("end_timestamp") or entry.get("stop_ts")
+        start = _epg_clock(entry.get("start") or entry.get("start_time"), start_ts)
+        end = _epg_clock(entry.get("end") or entry.get("stop") or entry.get("end_time"), end_ts)
+        result.append({
+            "title": _epg_text(entry.get("title") or entry.get("name") or "Programa"),
+            "description": _epg_text(entry.get("description") or entry.get("plot") or ""),
+            "start": start,
+            "end": end,
+            "category": _epg_text(entry.get("category") or entry.get("genre") or ""),
+        })
+        if len(result) >= limit:
+            break
+    return result
 
 
 def vod_categories():
