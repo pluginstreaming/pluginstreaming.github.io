@@ -26,7 +26,9 @@ from resources.lib import config
 
 USER_AGENT = "FILMOM-Updater/1.0"
 UPDATE_CHECK_INTERVAL_SECONDS = 12 * 60 * 60
+UPDATE_FAILURE_RETRY_SECONDS = 15 * 60
 LAST_UPDATE_CHECK_SETTING = "filmom_last_update_check"
+LAST_UPDATE_ATTEMPT_SETTING = "filmom_last_update_attempt"
 
 
 def _version_tuple(value):
@@ -102,15 +104,30 @@ def _should_check_now(force=False):
     if force:
         return True
     try:
-        last = int(config.get_setting(LAST_UPDATE_CHECK_SETTING, "0") or "0")
+        last_attempt = int(config.get_setting(LAST_UPDATE_ATTEMPT_SETTING, "0") or "0")
     except Exception:
-        last = 0
-    return int(time.time()) - last >= UPDATE_CHECK_INTERVAL_SECONDS
-
-
-def _mark_checked():
+        last_attempt = 0
     try:
-        config.set_setting(LAST_UPDATE_CHECK_SETTING, str(int(time.time())))
+        last_success = int(config.get_setting(LAST_UPDATE_CHECK_SETTING, "0") or "0")
+    except Exception:
+        last_success = 0
+    if last_attempt:
+        interval = (UPDATE_CHECK_INTERVAL_SECONDS if last_success >= last_attempt
+                    else UPDATE_FAILURE_RETRY_SECONDS)
+    else:
+        # Compatibilidade com instalações que guardam apenas a última checagem
+        # bem-sucedida da versão anterior.
+        last_attempt = last_success
+        interval = UPDATE_CHECK_INTERVAL_SECONDS
+    return int(time.time()) - last_attempt >= interval
+
+
+def _mark_checked(succeeded=False):
+    now = str(int(time.time()))
+    try:
+        config.set_setting(LAST_UPDATE_ATTEMPT_SETTING, now)
+        if succeeded:
+            config.set_setting(LAST_UPDATE_CHECK_SETTING, now)
     except Exception:
         pass
 
@@ -121,8 +138,7 @@ def check_interactive(force=False):
     if not _should_check_now(force=force):
         return
     manifest = fetch_manifest()
-    if manifest is not None:
-        _mark_checked()
+    _mark_checked(succeeded=manifest is not None)
     if not has_update(manifest):
         if force:
             xbmcgui.Dialog().notification("FILMOM", "Nenhuma atualização encontrada.", xbmcgui.NOTIFICATION_INFO, 3500)

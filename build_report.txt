@@ -1,9 +1,9 @@
 Repositório Kodi montado com sucesso.
 
 Base URL: https://pluginstreaming.github.io
-MD5 addons.xml: ea498b3534b862d4cbbdb3962c5873b7
+MD5 addons.xml: 92b3a25d401032b00782ee09e4e1144f
 
-plugin.video.filmom | FILMOM | 1.0.32 | zips/plugin.video.filmom/plugin.video.filmom-1.0.32.zip
+plugin.video.filmom | FILMOM | 1.0.33 | zips/plugin.video.filmom/plugin.video.filmom-1.0.33.zip
 plugin.video.pluginstreaming | [COLOR blue]Plugin[/COLOR][COLOR yellow]Streaming[/COLOR] | 1.1.3+matrix | zips/plugin.video.pluginstreaming/plugin.video.pluginstreaming-1.1.3+matrix.zip
 plugin.video.plugnstreaming | PLUGN STREAMING VIP | 2.2.7 | zips/plugin.video.plugnstreaming/plugin.video.plugnstreaming-2.2.7.zip
 repository.plugnstreaming.vip | PLUGINSTREAMING Repository | 1.0.0 | zips/repository.plugnstreaming.vip-1.0.0.zip

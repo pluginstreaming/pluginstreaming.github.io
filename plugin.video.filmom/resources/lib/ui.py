@@ -37,13 +37,9 @@ def _plugin_command(action, operation="Container.Update", **kwargs):
     return "%s(%s)" % (operation, build_url(action, **kwargs))
 
 
-def set_view(content="videos", view_mode=55):
+def set_view(content="videos", _legacy_view_mode=None):
+    """Define o tipo de conteúdo sem forçar layout específico da skin Kodi."""
     xbmcplugin.setContent(HANDLE, content)
-    try:
-        # O identificador e a composição efetiva do modo dependem da skin instalada.
-        xbmc.executebuiltin("Container.SetViewMode(%s)" % view_mode)
-    except Exception:
-        pass
 
 
 def _safe_info(label, plot="", mediatype="video", info=None):

@@ -91,6 +91,7 @@ _original_argv = list(sys.argv)
 sys.argv = [sys.argv[0], "1", ""]
 from resources.lib import ui  # noqa: E402
 sys.argv = _original_argv
+import default as addon_entry  # noqa: E402
 
 
 class OfflineServerListTests(unittest.TestCase):
@@ -145,6 +146,20 @@ class OfflineServerListTests(unittest.TestCase):
         self.assertEqual((len(first), page, total), (60, 0, 137))
         self.assertEqual((second[0], second[-1], page_two, total_two), (60, 119, 1, 137))
         self.assertEqual((last, page_last, total_last), (values[120:], 2, 137))
+
+    def test_set_view_does_not_override_skin_layout(self):
+        with mock.patch.object(ui.xbmcplugin, "setContent") as set_content, \
+                mock.patch.object(ui.xbmc, "executebuiltin") as builtin:
+            ui.set_view("movies", 500)
+        set_content.assert_called_once_with(ui.HANDLE, "movies")
+        builtin.assert_not_called()
+
+    def test_playback_route_skips_directory_finalization(self):
+        with mock.patch.object(addon_entry.xbmcplugin, "endOfDirectory", create=True) as end_directory:
+            addon_entry._end_directory_if_needed("12", True)
+            end_directory.assert_not_called()
+            addon_entry._end_directory_if_needed("12", False)
+            end_directory.assert_called_once_with(12)
 
 
 if __name__ == "__main__":

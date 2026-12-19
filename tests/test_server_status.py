@@ -34,7 +34,7 @@ sys.modules.setdefault("xbmcaddon", xbmcaddon)
 sys.modules.setdefault("xbmcgui", types.ModuleType("xbmcgui"))
 sys.modules.setdefault("xbmcvfs", types.ModuleType("xbmcvfs"))
 
-from resources.lib import auth, xtream  # noqa: E402
+from resources.lib import auth, updater, xtream  # noqa: E402
 
 
 class FakeResponse(object):
@@ -182,6 +182,21 @@ class ServerStatusTests(unittest.TestCase):
         with mock.patch.object(auth.config, "get_setting", return_value="20"):
             self.assertEqual(xtream.timeout(), 8)
             self.assertEqual(auth.config._timeout(), 8)
+
+    def test_failed_update_manifest_is_throttled_for_fifteen_minutes(self):
+        values = {
+            updater.LAST_UPDATE_ATTEMPT_SETTING: "1000",
+            updater.LAST_UPDATE_CHECK_SETTING: "900",
+        }
+        with mock.patch.object(updater.config, "get_setting",
+                               side_effect=lambda key, default="": values.get(key, default)), \
+                mock.patch.object(updater.time, "time", return_value=1000 + updater.UPDATE_FAILURE_RETRY_SECONDS - 1):
+            self.assertFalse(updater._should_check_now())
+
+        with mock.patch.object(updater.config, "get_setting",
+                               side_effect=lambda key, default="": values.get(key, default)), \
+                mock.patch.object(updater.time, "time", return_value=1000 + updater.UPDATE_FAILURE_RETRY_SECONDS):
+            self.assertTrue(updater._should_check_now())
 
 
 if __name__ == "__main__":

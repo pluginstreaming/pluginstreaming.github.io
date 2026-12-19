@@ -69,17 +69,34 @@ def dispatch():
         ui.check_update()
     elif action == "play":
         ui.play(p.get("url", ""), p.get("title", "FILMOM"), p.get("thumb", ""), p.get("plot_text", p.get("plot", "")), p.get("fallback_url", ""))
+        return True
     else:
         ui.home()
+    return False
+
+
+def _end_directory_if_needed(handle, playback_resolved):
+    """Não finalize uma listagem após Kodi aceitar uma URL de reprodução."""
+    if playback_resolved:
+        return
+    try:
+        xbmcplugin.endOfDirectory(int(handle))
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":
     post_login_refresh = False
+    playback_resolved = False
     try:
         config.load_config()
         if auth.require_access():
-            updater.check_interactive(force=False)
-            dispatch()
+            action = params().get("action", "home")
+            # Uma falha no manifesto não deve bloquear reprodução nem cada
+            # navegação de pasta; a busca automática ocorre ao abrir a home.
+            if action == "home":
+                updater.check_interactive(force=False)
+            playback_resolved = dispatch()
             post_login_refresh = auth.consume_post_login_refresh()
     except Exception as exc:
         xbmc.log("[FILMOM] Erro não tratado ao abrir/navegar: %s\n%s" % (exc, traceback.format_exc()), xbmc.LOGERROR)
@@ -89,9 +106,6 @@ if __name__ == "__main__":
         except Exception:
             pass
     finally:
-        try:
-            xbmcplugin.endOfDirectory(int(sys.argv[1]))
-        except Exception:
-            pass
+        _end_directory_if_needed(sys.argv[1], playback_resolved)
     if post_login_refresh:
         xbmc.executebuiltin("Container.Refresh")
