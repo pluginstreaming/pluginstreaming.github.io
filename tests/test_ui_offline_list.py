@@ -147,11 +147,12 @@ class OfflineServerListTests(unittest.TestCase):
         self.assertEqual((second[0], second[-1], page_two, total_two), (60, 119, 1, 137))
         self.assertEqual((last, page_last, total_last), (values[120:], 2, 137))
 
-    def test_set_view_does_not_override_skin_layout(self):
+    def test_catalog_sections_use_common_list_profile_without_forcing_skin_mode(self):
         with mock.patch.object(ui.xbmcplugin, "setContent") as set_content, \
                 mock.patch.object(ui.xbmc, "executebuiltin") as builtin:
-            ui.set_view("movies", 500)
-        set_content.assert_called_once_with(ui.HANDLE, "movies")
+            for content in ("videos", "tvshows", "episodes", "movies"):
+                ui.set_view(content, 500)
+        self.assertEqual(set_content.call_args_list, [mock.call(ui.HANDLE, "movies")] * 4)
         builtin.assert_not_called()
 
     def test_playback_route_skips_directory_finalization(self):

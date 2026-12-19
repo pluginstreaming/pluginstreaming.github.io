@@ -38,8 +38,13 @@ def _plugin_command(action, operation="Container.Update", **kwargs):
 
 
 def set_view(content="videos", _legacy_view_mode=None):
-    """Define o tipo de conteúdo sem forçar layout específico da skin Kodi."""
-    xbmcplugin.setContent(HANDLE, content)
+    """Usa o perfil de catálogo que abre em lista na skin Kodi do usuário.
+
+    Nesta instalação, ``movies`` abre em lista e ``tvshows``/``videos`` em grade.
+    Sem forçar Container.SetViewMode, o usuário segue livre para trocar a view.
+    """
+    kodi_content = "videos" if content == "home" else "movies"
+    xbmcplugin.setContent(HANDLE, kodi_content)
 
 
 def _safe_info(label, plot="", mediatype="video", info=None):
@@ -216,7 +221,7 @@ def home():
     add_item("FAVORITOS", "favorites", media("icon_movies.png"), plot="Abrir os favoritos do Kodi.")
     add_item("BUSCAR", "search", media("icon_search.png"), plot="Pesquise em TV ao vivo, filmes e séries.")
     add_item("BUSCAR SERVIDORES OFFLINE", "offline_servers", media("icon_server.png"), plot="Verificar quais servidores habilitados estão indisponíveis.")
-    set_view("videos", 500)
+    set_view("home", 500)
 
 
 def server_menu():

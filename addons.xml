@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <addons>
-<addon id="plugin.video.filmom" name="FILMOM" version="1.0.33" provider-name="FILMOM">
+<addon id="plugin.video.filmom" name="FILMOM" version="1.0.34" provider-name="FILMOM">
     <requires>
         <import addon="xbmc.python" version="3.0.0" />
     </requires>
@@ -8,8 +8,8 @@
         <provides>video</provides>
     </extension>
     <extension point="xbmc.addon.metadata">
-        <summary lang="pt_BR">FILMOM: navegação aprimorada em TV, filmes e séries, com capas e EPG opcional.</summary>
-        <description lang="pt_BR">Addon FILMOM com catálogos paginados, cache, retorno corrigido da reprodução, layout respeitando a skin Kodi, capas, sinopses e EPG quando fornecida pelo servidor.</description>
+        <summary lang="pt_BR">FILMOM: TV, filmes e séries em lista por padrão, com opção de grade no Kodi.</summary>
+        <description lang="pt_BR">Addon FILMOM com navegação em lista uniforme nos catálogos, mantendo a troca de visualização pela skin Kodi; inclui paginação, cache, capas, sinopses e EPG quando fornecida pelo servidor.</description>
         <language>pt_BR</language>
         <platform>all</platform>
         <license>Proprietary</license>
