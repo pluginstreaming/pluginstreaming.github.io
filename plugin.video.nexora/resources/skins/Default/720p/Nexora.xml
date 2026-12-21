@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<window type="dialog">
+  <defaultcontrol always="true">1000</defaultcontrol>
+  <backgroundcolor>FF070709</backgroundcolor>
+  <controls>
+    <control type="image" id="1006">
+      <description>Fundo escuro com gradiente</description>
+      <left>0</left><top>0</top><width>1280</width><height>720</height>
+      <texture>black.png</texture><colordiffuse>AA000000</colordiffuse>
+    </control>
+    <control type="image" id="1005">
+      <description>Poster ou arte do item</description>
+      <left>785</left><top>225</top><width>430</width><height>255</height>
+      <texture></texture><aspectratio>keep</aspectratio><visible>!String.IsEmpty(Window.Property(Nexora.Art))</visible>
+    </control>
+    <control type="image" id="1007">
+      <description>Ícone orbital NEXORA</description>
+      <left>48</left><top>20</top><width>82</width><height>82</height>
+      <texture></texture><aspectratio>keep</aspectratio>
+    </control>
+    <control type="label" id="1001">
+      <left>148</left><top>35</top><width>480</width><height>44</height>
+      <font>font30</font><textcolor>FFFFFFFF</textcolor><label>NEXORA</label>
+    </control>
+    <control type="label" id="1002">
+      <left>150</left><top>78</top><width>480</width><height>34</height>
+      <font>font16</font><textcolor>FFEF2745</textcolor><label>EXPERIÊNCIA ORBITAL</label>
+    </control>
+    <control type="image" id="1010">
+      <left>40</left><top>123</top><width>690</width><height>545</height>
+      <texture>black.png</texture><colordiffuse>CC101014</colordiffuse>
+    </control>
+    <control type="label" id="1003">
+      <left>66</left><top>140</top><width>630</width><height>42</height>
+      <font>font24</font><textcolor>FFFFFFFF</textcolor><label></label>
+    </control>
+    <control type="list" id="1000">
+      <left>58</left><top>190</top><width>660</width><height>455</height>
+      <orientation>vertical</orientation><itemgap>5</itemgap><scrolltime>200</scrolltime>
+      <font>font20</font><textcolor>FFE5E5E8</textcolor><focusedcolor>FFFFFFFF</focusedcolor>
+      <selectedcolor>FFFF304F</selectedcolor><unfocusedcolor>FFE0E0E0</unfocusedcolor>
+      <pagecontrol>1008</pagecontrol><focusposition>0</focusposition>
+      <itemlayout width="650" height="52">
+        <control type="label" id="1">
+          <left>14</left><top>0</top><width>625</width><height>52</height>
+          <font>font18</font><textcolor>FFE5E5E8</textcolor><selectedcolor>FFFF304F</selectedcolor>
+          <aligny>center</aligny><label>$INFO[ListItem.Label]</label>
+        </control>
+      </itemlayout>
+      <focusedlayout width="650" height="52">
+        <control type="image" id="2">
+          <left>0</left><top>2</top><width>645</width><height>48</height>
+          <texture>black.png</texture><colordiffuse>FF27272D</colordiffuse>
+        </control>
+        <control type="label" id="1">
+          <left>14</left><top>0</top><width>625</width><height>52</height>
+          <font>font18</font><textcolor>FFFF304F</textcolor><aligny>center</aligny>
+          <label>$INFO[ListItem.Label]</label>
+        </control>
+      </focusedlayout>
+    </control>
+    <control type="label" id="1004">
+      <left>785</left><top>145</top><width>430</width><height>72</height>
+      <font>font24</font><textcolor>FFFFFFFF</textcolor><wrapmultiline>true</wrapmultiline><label></label>
+    </control>
+    <control type="textbox" id="1009">
+      <left>785</left><top>495</top><width>430</width><height>125</height>
+      <font>font16</font><textcolor>FFE8E8EB</textcolor><autoscroll>false</autoscroll>
+    </control>
+    <control type="image" id="1011">
+      <left>785</left><top>634</top><width>430</width><height>3</height>
+      <texture>black.png</texture><colordiffuse>FFFF183F</colordiffuse>
+    </control>
+    <control type="label" id="1012">
+      <left>785</left><top>645</top><width>430</width><height>30</height>
+      <font>font13</font><textcolor>FFB4B4BB</textcolor><label>Selecione um item · Voltar para retornar</label>
+    </control>
+    <control type="scrollbar" id="1008">
+      <left>710</left><top>190</top><width>10</width><height>455</height>
+      <orientation>vertical</orientation><showonepage>false</showonepage>
+    </control>
+  </controls>
+</window>

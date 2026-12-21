@@ -72,17 +72,17 @@
         </assets>
     </extension>
 </addon>
-<addon id="repository.plugnstreaming.vip" name="PLUGINSTREAMING Repository" version="1.0.0" provider-name="PluginStreaming">
+<addon id="repository.plugnstreaming.vip" name="PLUGINSTREAMING Repository" version="1.1.0" provider-name="PluginStreaming">
     <extension point="xbmc.addon.repository">
-        <dir>
+        <dir minversion="19.0.0">
             <info compressed="false">https://pluginstreaming.github.io/addons.xml</info>
             <checksum>https://pluginstreaming.github.io/addons.xml.md5</checksum>
             <datadir zip="true">https://pluginstreaming.github.io/zips/</datadir>
         </dir>
     </extension>
     <extension point="xbmc.addon.metadata">
-        <summary lang="pt_BR">Repositório oficial PluginStreaming para FILMOM, PLUGINSTREAMING e PLUGINSTREAMING VIP.</summary>
-        <description lang="pt_BR">Repositório Kodi para instalação e atualização automática dos addons FILMOM, PLUGINSTREAMING e PLUGINSTREAMING VIP.</description>
+        <summary lang="pt_BR">Repositório oficial PluginStreaming para NEXORA, FILMOM, PLUGINSTREAMING e PLUGINSTREAMING VIP.</summary>
+        <description lang="pt_BR">Repositório Kodi 19+ para instalação e atualização automática dos addons. NEXORA está disponível para Kodi 19 ou superior.</description>
         <platform>all</platform>
         <language>pt_BR</language>
         <license>Proprietary</license>
@@ -90,5 +90,15 @@
             <icon>icon.png</icon>
         </assets>
     </extension>
+</addon>
+<addon id="plugin.video.nexora" name="NEXORA" version="0.1.0" provider-name="NEXORA">
+  <requires><import addon="xbmc.python" version="3.0.0" /></requires>
+  <extension point="xbmc.python.pluginsource" library="default.py"><provides>video</provides></extension>
+  <extension point="xbmc.addon.metadata">
+    <summary lang="pt_BR">NEXORA: televisão, filmes, séries e favoritos.</summary>
+    <description lang="pt_BR">Addon de vídeo com autenticação NEXORA, catálogo Xtream por credenciais individuais no Kodi, programação EPG e favoritos locais. Não inclui token GitHub nem credenciais de provedores.</description>
+    <language>pt_BR</language><platform>all</platform><license>Proprietary</license>
+    <assets><icon>icon.png</icon><fanart>fanart.png</fanart></assets>
+  </extension>
 </addon>
 </addons>
