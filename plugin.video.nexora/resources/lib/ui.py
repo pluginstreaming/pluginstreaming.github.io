@@ -58,13 +58,10 @@ def _error(exc):
 
 def _text_input(label, hidden=False, default=""):
     try:
-        mode = xbmcgui.INPUT_PASSWORD if hidden else xbmcgui.INPUT_ALPHANUM
-        return _dialog().input(to_unicode(label), defaultt=to_unicode(default), type=mode)
-    except TypeError:
-        try:
-            return _dialog().input(to_unicode(label), to_unicode(default), hidden)
-        except Exception:
-            return ""
+        options = {"type": xbmcgui.INPUT_ALPHANUM}
+        if hidden:
+            options["option"] = xbmcgui.ALPHANUM_HIDE_INPUT
+        return _dialog().input(to_unicode(label), defaultt=to_unicode(default), **options)
     except Exception:
         return ""
 
