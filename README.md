@@ -24,6 +24,6 @@ Os manifestos e pacotes dos três addons existentes permanecem inalterados.
 
 Código/senha NEXORA são administrados pelo proprietário no GitHub privado; cada pessoa fornece a própria conta IPTV no Kodi. A API HTTPS publicada é `https://nexoraapi-z2zgwsfx.manus.space`, com painel restrito ao proprietário. Nenhum token GitHub ou credencial do provedor é incluído no pacote NEXORA.
 
-NEXORA passou por 19 testes automatizados simulados e validações de estrutura. **Instalação/reprodução em aparelho Kodi não foram testadas neste ambiente.** O provedor inicial usa HTTP, e credenciais locais não são criptografadas pelo addon. Revogação de acesso NEXORA não encerra streams já iniciados no provedor.
+NEXORA passou por 20 testes automatizados simulados e validações de estrutura. **Instalação/reprodução em aparelho Kodi não foram testadas neste ambiente.** O provedor inicial usa HTTP, e credenciais locais não são criptografadas pelo addon. Revogação de acesso NEXORA não encerra streams já iniciados no provedor.
 
 A versão 0.1.1 corrige a entrada de senha no Kodi: o texto é ocultado durante a digitação sem acionar o modo de criar e repetir uma nova senha.
