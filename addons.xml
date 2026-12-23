@@ -91,12 +91,13 @@
         </assets>
     </extension>
 </addon>
-<addon id="plugin.video.nexora" name="NEXORA" version="0.1.1" provider-name="NEXORA">
+<addon id="plugin.video.nexora" name="NEXORA" version="0.2.0" provider-name="NEXORA">
   <requires><import addon="xbmc.python" version="3.0.0" /></requires>
   <extension point="xbmc.python.pluginsource" library="default.py"><provides>video</provides></extension>
   <extension point="xbmc.addon.metadata">
-    <summary lang="pt_BR">NEXORA: televisão, filmes, séries e favoritos.</summary>
-    <description lang="pt_BR">Addon de vídeo com autenticação NEXORA, catálogo Xtream por credenciais individuais no Kodi, programação EPG e favoritos locais. Não inclui token GitHub nem credenciais de provedores.</description>
+    <summary lang="pt_BR">NEXORA: TV, filmes, séries, busca e favoritos.</summary>
+    <description lang="pt_BR">Addon de vídeo com senha NEXORA individual, acesso renovado entre reinicializações, busca de filmes e séries, catálogo Xtream e programação EPG. Contas IPTV compartilhadas por servidor são fornecidas pela API autenticada; o ZIP não contém essas credenciais nem token GitHub.</description>
+    <news lang="pt_BR">Busca de filmes e séries. Menu simplificado. Ativação apenas por senha NEXORA e renovação automática de sessão. Conta compartilhada por servidor sem digitação de credenciais IPTV no Kodi.</news>
     <language>pt_BR</language><platform>all</platform><license>Proprietary</license>
     <assets><icon>icon.png</icon><fanart>fanart.png</fanart></assets>
   </extension>

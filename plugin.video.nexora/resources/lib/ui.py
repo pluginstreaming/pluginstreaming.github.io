@@ -5,6 +5,7 @@ from __future__ import absolute_import, unicode_literals
 import os
 import sys
 import time
+import unicodedata
 
 import xbmc
 import xbmcaddon
@@ -80,7 +81,11 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         # Keep Kodi's native constructor and initializer untouched across runtimes.
         self.handle = int(handle)
         self.state = storage.load_state()
+        # Persist an allow-listed state immediately, purging legacy local IPTV secrets/caches.
+        storage.save_state(self.state)
         self.history = []
+        self.server_list = []
+        self.server_list_at = 0
         self.rows = []
         self.title = "NEXORA"
         self.details = ""
@@ -136,6 +141,9 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             self.history.append((self.title, self.rows, self.details, self.current_art, self.current_context))
         self.title = to_unicode(title)
         self.rows = list(rows or [])
+        for row in self.rows:
+            if isinstance(row.get("payload"), dict):
+                row["payload"].setdefault("nexora_client", storage.get_session_code(self.state))
         self.details = to_unicode(details or "")
         self.current_art = to_unicode(art or "")
         self.current_context = context or {}
@@ -179,25 +187,18 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         return api.NEXORAClient(base)
 
     def _login(self):
-        client = self._api()
-        code = _text_input("Código de acesso NEXORA")
-        if _input_cancelled(code):
-            return False
+        """Activate only with the NEXORA password; no pairing code is collected."""
         password = _text_input("Senha NEXORA", hidden=True)
         if _input_cancelled(password):
             return False
-        result = client.login(code, password)
-        old_code = self.state.get("nexora_code")
-        if old_code and old_code != result["code"]:
-            self.state["iptv_accounts"] = {}
-            self.state["favorites"] = []
-            self.state.pop("active_server", None)
+        result = self._api().activate(password)
         self.history = []
-        self.state["nexora_code"] = result["code"]
-        storage.put_session(self.state, result["access_token"], result["expires_in"])
+        storage.put_session(self.state, result["access_token"], result["expires_in"],
+                            result["refresh_token"], result["refresh_expires_in"], code=result.get("code"))
+        self.server_list = []
+        self.server_list_at = 0
+        self.state.pop("server_metadata", None)
         storage.save_state(self.state)
-        self.state.pop("servers_cache", None)
-        self.state.pop("servers_cache_at", None)
         servers = self._load_servers(force=True, allow_login=False)
         if servers is None:
             _notify("Acesso validado. Não foi possível carregar os servidores agora.", icon=xbmcgui.NOTIFICATION_WARNING)
@@ -205,10 +206,48 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             _notify("Acesso NEXORA confirmado.")
         return True
 
+    def _clear_authorization(self):
+        storage.clear_session(self.state)
+        self.server_list = []
+        self.server_list_at = 0
+        self.state.pop("server_metadata", None)
+        self.state.pop("active_server", None)
+        self.history = []
+        storage.save_state(self.state)
+
+    def _refresh_session(self):
+        refresh = storage.get_refresh_token(self.state)
+        if not refresh:
+            return None
+        try:
+            result = self._api().refresh(refresh)
+        except api.NexoraAPIError as exc:
+            if exc.status == 401 or exc.code == "UNAUTHORIZED":
+                self._clear_authorization()
+                return None
+            # In particular, 503/network failures never discard tokens or ask for a password.
+            raise
+        current_code = storage.get_session_code(self.state)
+        if current_code and current_code != result.get("code"):
+            self._clear_authorization()
+            return None
+        storage.put_session(self.state, result["access_token"], result["expires_in"],
+                            result["refresh_token"], result["refresh_expires_in"], code=result.get("code"))
+        storage.save_state(self.state)
+        return result["access_token"]
+
     def _ensure_session(self):
         token = storage.get_cached_session(self.state)
         if token:
             return token
+        refresh = storage.get_refresh_token(self.state)
+        if refresh:
+            token = self._refresh_session()
+            if token:
+                return token
+            # A revoked/expired refresh token is cleared above. Do not chain prompts/retries.
+            return None
+        # Legacy 15-minute sessions without a refresh token need one explicit password activation.
         if not self._login():
             return None
         return storage.get_cached_session(self.state)
@@ -219,24 +258,65 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             token = self._ensure_session()
         if not token:
             return None
-        cached = self.state.get("servers_cache")
-        cached_at = self.state.get("servers_cache_at", 0)
-        if not force and isinstance(cached, list) and time.time() - float(cached_at or 0) < 45:
-            return cached
+        if not force and isinstance(self.server_list, list) and self.server_list and time.time() - self.server_list_at < 45:
+            return self.server_list
         try:
             result = self._api().servers(token)
         except api.NexoraAPIError as exc:
-            if exc.status == 401:
-                storage.clear_session(self.state)
-                self.state.pop("servers_cache", None)
-                self.state.pop("servers_cache_at", None)
-                storage.save_state(self.state)
-            raise
+            if exc.status == 401 or exc.code == "UNAUTHORIZED":
+                # One silent refresh/retry only; no repeated password prompts on a blocked request.
+                renewed = self._refresh_session()
+                if not renewed:
+                    self._clear_authorization()
+                    return None
+                try:
+                    result = self._api().servers(renewed)
+                except api.NexoraAPIError as retry_exc:
+                    if retry_exc.status == 401:
+                        self._clear_authorization()
+                        return None
+                    raise
+            else:
+                raise
         servers = result.get("servers", [])
-        self.state["servers_cache"] = servers
-        self.state["servers_cache_at"] = time.time()
+        if not isinstance(servers, list):
+            servers = []
+        self.server_list = servers
+        self.server_list_at = time.time()
+        metadata = []
+        for server in servers:
+            if isinstance(server, dict):
+                metadata.append({key: server.get(key) for key in ("id", "name", "api_type", "base_url", "epg_path") if server.get(key) is not None})
+        self.state["server_metadata"] = metadata
         storage.save_state(self.state)
         return servers
+
+    @staticmethod
+    def _server_credentials(server):
+        credentials = server.get("credentials") if isinstance(server, dict) else None
+        if not isinstance(credentials, dict):
+            return None
+        username, password = credentials.get("username"), credentials.get("password")
+        if not username or not password:
+            return None
+        return {"username": to_unicode(username), "password": to_unicode(password)}
+
+    def _need_credentials(self, server):
+        credentials = self._server_credentials(server)
+        if not credentials:
+            _dialog().ok("NEXORA", "A conta compartilhada não está configurada para este servidor. Fale com o administrador.")
+        return credentials
+
+    def _need_server(self):
+        server = self._active_server()
+        if not server:
+            if storage.get_cached_session(self.state):
+                _dialog().ok("NEXORA", "Sua lista de servidores está vazia ou indisponível. Peça ao administrador para verificar a configuração.")
+            return None, None
+        credentials = self._need_credentials(server)
+        if not credentials:
+            return None, None
+        return server, credentials
 
     def _active_server(self, allow_login=True):
         servers = self._load_servers(allow_login=allow_login)
@@ -250,59 +330,23 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         storage.save_state(self.state)
         return servers[0]
 
-    def _ensure_iptv_credentials(self, server, force=False):
-        server_id = to_unicode(server.get("id", ""))
-        credentials = None if force else storage.get_iptv_credentials(self.state, server_id)
-        if credentials:
-            return credentials
-        _dialog().ok("Credenciais do provedor", "Informe sua conta Xtream pessoal. Ela ficará apenas no perfil local deste Kodi, não no GitHub nem no NEXORA.")
-        username = _text_input("Usuário IPTV")
-        if _input_cancelled(username):
-            return None
-        password = _text_input("Senha IPTV", hidden=True)
-        if _input_cancelled(password):
-            return None
-        candidate = {"username": to_unicode(username).strip(), "password": to_unicode(password)}
-        if not candidate["username"] or not candidate["password"]:
-            _dialog().ok("NEXORA", "Usuário e senha do provedor são necessários.")
-            return None
-        if not xtream.account_valid(server, candidate):
-            raise xtream.XtreamError("O provedor não confirmou essa conta. Confira usuário, senha e validade com seu provedor IPTV.")
-        storage.put_iptv_credentials(self.state, server_id, candidate["username"], candidate["password"])
-        storage.save_state(self.state)
-        _notify("Conta IPTV validada e salva neste Kodi.")
-        return candidate
-
-    def _need_server(self):
-        server = self._active_server()
-        if not server:
-            if storage.get_cached_session(self.state):
-                _dialog().ok("NEXORA", "Sua lista de servidores está vazia ou indisponível. Peça ao administrador para verificar servers.json.")
-            return None, None
-        credentials = self._ensure_iptv_credentials(server)
-        if not credentials:
-            return None, None
-        return server, credentials
-
     def _show_home(self, push=True):
-        servers = self.state.get("servers_cache", [])
+        servers = self.server_list or self.state.get("server_metadata", [])
         active_id = self.state.get("active_server")
         active = next((s for s in servers if s.get("id") == active_id), servers[0] if servers else None)
         active_name = active.get("name", "Servidor 1") if active else "Aguardando API"
-        logged_code = self.state.get("nexora_code")
         rows = [
             _make_row("ENTRAR / TROCAR ACESSO NEXORA", "login"),
             _make_row("TV AO VIVO  ·  EPG", "browse", {"kind": "live"}),
             _make_row("FILMES", "browse", {"kind": "movie"}),
             _make_row("SÉRIES", "browse", {"kind": "series"}),
+            _make_row("BUSCA DE FILMES E SÉRIES", "search"),
             _make_row("FAVORITOS", "favorites"),
             _make_row("ESCOLHER SERVIDOR  ·  ATIVO: %s" % active_name, "server_menu"),
-            _make_row("CONFIGURAR CONTA IPTV DESTE KODI", "iptv_settings"),
-            _make_row("APAGAR CREDENCIAIS IPTV LOCAIS", "iptv_remove"),
-            _make_row("SAIR DA CONTA NEXORA", "logout"),
-            _make_row("SOBRE E PRIVACIDADE", "about"),
         ]
-        notice = "Acesso NEXORA conectado: %s. As credenciais IPTV ficam neste dispositivo." % logged_code if logged_code else "Entre com seu código NEXORA. Cada usuário informa a própria conta Xtream no Kodi."
+        notice = "Acesso NEXORA conectado." if storage.get_cached_session(self.state) else "Entre com sua senha NEXORA para acessar os catálogos."
+        if not storage.get_cached_session(self.state) and storage.get_refresh_token(self.state):
+            notice = "Acesso NEXORA salvo. A sessão será renovada automaticamente ao acessar os catálogos."
         if not api.API_DEFAULT_BASE:
             notice = "VERSÃO DE DESENVOLVIMENTO: aguardando o domínio HTTPS permanente da API antes de liberar login e catálogo."
         self._enter("INÍCIO  ·  NEXORA", rows, notice, push=push)
@@ -316,25 +360,18 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         elif action == "login":
             if self._login():
                 self._show_home(push=False)
-        elif action == "logout":
-            if _dialog().yesno("NEXORA", "Deseja sair da conta NEXORA neste dispositivo?"):
-                storage.clear_session(self.state)
-                self.state.pop("nexora_code", None)
-                self.state.pop("servers_cache", None)
-                self.state.pop("servers_cache_at", None)
-                self.state["iptv_accounts"] = {}
-                self.state["favorites"] = []
-                self.history = []
-                storage.save_state(self.state)
-                self._show_home(push=False)
         elif action == "browse":
             self._browse(payload.get("kind"))
+        elif action == "search":
+            self._search()
         elif action == "category":
             self._open_category(payload)
         elif action == "page_next":
             self._show_stream_page(payload["kind"], payload["server"], payload["credentials"], payload["items"], payload["page"] + 1)
         elif action == "page_prev":
             self._show_stream_page(payload["kind"], payload["server"], payload["credentials"], payload["items"], max(0, payload["page"] - 1))
+        elif action == "search_page":
+            self._show_search_page(payload["server"], payload["credentials"], payload["items"], payload["page"], payload.get("query", ""))
         elif action == "item":
             self._open_item(payload)
         elif action == "play":
@@ -356,14 +393,77 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             storage.save_state(self.state)
             self._show_home(push=False)
             _notify("Servidor ativo: %s" % payload.get("server", {}).get("name", "NEXORA"))
-        elif action == "iptv_settings":
-            self._change_iptv_credentials()
-        elif action == "iptv_remove":
-            self._remove_iptv_credentials()
-        elif action == "about":
-            self._show_about()
         elif action == "message":
             _dialog().ok("NEXORA", payload.get("text", ""))
+
+    @staticmethod
+    def _search_key(value):
+        value = to_unicode(value or "")
+        try:
+            value = value.casefold()
+        except AttributeError:
+            value = value.lower()
+        normalized = unicodedata.normalize("NFD", value)
+        return "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
+
+    def _search(self, query=None):
+        if query is None:
+            query = _text_input("Buscar filmes e séries")
+        # A cancelled/blank query must not make any catalog calls.
+        if _input_cancelled(query):
+            return
+        needle = self._search_key(query).strip()
+        if not needle:
+            return
+        server, credentials = self._need_server()
+        if not server:
+            return
+        matches = []
+        for kind in ("movie", "series"):
+            for item in xtream.streams(server, credentials, kind):
+                if not isinstance(item, dict):
+                    continue
+                searchable = " ".join(to_unicode(item.get(key) or "") for key in ("name", "title", "o_name"))
+                if needle not in self._search_key(searchable):
+                    continue
+                tagged = dict(item)
+                tagged["_nexora_kind"] = kind
+                matches.append(tagged)
+        if not matches:
+            _dialog().ok("NEXORA", "Nenhum filme ou série corresponde à busca.")
+            return
+        self._show_search_page(server, credentials, matches, 0, to_unicode(query).strip())
+
+    def _show_search_page(self, server, credentials, items, page, query):
+        page = max(0, int(page or 0))
+        start = page * PAGE_SIZE
+        current = items[start:start + PAGE_SIZE]
+        rows = []
+        for item in current:
+            kind = item.get("_nexora_kind")
+            item_id = item.get("series_id") if kind == "series" else item.get("stream_id") or item.get("vod_id")
+            if item_id is None:
+                continue
+            name = to_unicode(item.get("name") or "Sem título")
+            art = to_unicode(item.get("stream_icon") or item.get("cover") or item.get("movie_image") or item.get("cover_big") or "")
+            plot = to_unicode(item.get("plot") or item.get("description") or "")
+            ext = to_unicode(item.get("container_extension") or "mp4")
+            payload = {"kind": kind, "server": server, "credentials": credentials, "item": item,
+                       "item_id": to_unicode(item_id), "title": name, "art": art, "plot": plot,
+                       "extension": ext}
+            rows.append(_make_row(("[FILME] " if kind == "movie" else "[SÉRIE] ") + name,
+                                  "item", payload, art, plot,
+                                  {"title": name, "plot": plot, "mediatype": "video"}))
+        if page > 0:
+            rows.insert(0, _make_row("◀ Página anterior", "search_page", {"server": server, "credentials": credentials,
+                "items": items, "page": page - 1, "query": query}))
+        if start + PAGE_SIZE < len(items):
+            rows.append(_make_row("Próxima página  ▶", "search_page", {"server": server, "credentials": credentials,
+                "items": items, "page": page + 1, "query": query}))
+        pages = max(1, (len(items) + PAGE_SIZE - 1) // PAGE_SIZE)
+        self._enter("BUSCA  ·  %s / %s" % (page + 1, pages), rows,
+                    "%s resultado(s) para ‘%s’ · páginas de até %s" % (len(items), query, PAGE_SIZE),
+                    context={"title": "Busca · " + query, "server": server.get("name", "NEXORA")})
 
     def _browse(self, kind):
         if kind not in ("live", "movie", "series"):
@@ -507,20 +607,18 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
                     context={"title": payload.get("title", "Série")})
 
     def _play(self, payload):
-        # Authorize every new playback; never trust credentials retained in navigation history.
-        original_code = self.state.get("nexora_code")
+        # Authorize every new playback and take credentials only from this fresh API response.
+        expected_code = payload.get("nexora_client", storage.get_session_code(self.state))
         servers = self._load_servers(force=True)
         if not servers:
             return
-        if original_code != self.state.get("nexora_code"):
-            self.history = []
-            self._show_home(push=False)
-            return
+        if expected_code != storage.get_session_code(self.state):
+            raise xtream.XtreamError("O acesso NEXORA foi trocado. Abra o catálogo novamente antes de reproduzir.")
         server_id = payload.get("server", {}).get("id")
         server = next((entry for entry in servers if entry.get("id") == server_id), None)
         if server is None:
             raise xtream.XtreamError("Este servidor não está mais disponível para seu acesso NEXORA.")
-        credentials = self._ensure_iptv_credentials(server)
+        credentials = self._need_credentials(server)
         if not credentials:
             return
         path = xtream.stream_url(server, credentials, payload.get("kind"),
@@ -573,7 +671,7 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             server = by_id.get(favorite.get("server_id"))
             if not server:
                 continue
-            credentials = storage.get_iptv_credentials(self.state, favorite.get("server_id"))
+            credentials = self._server_credentials(server)
             if not credentials:
                 continue
             payload = {"kind": favorite.get("kind"), "server": server, "credentials": credentials,
@@ -602,31 +700,6 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         current = self._active_server(allow_login=False) or {}
         self._enter("SERVIDORES DISPONÍVEIS", rows,
                     "Ativo no momento: %s\nNovos servidores são administrados pelo proprietário no GitHub privado." % current.get("name", "Servidor"))
-
-    def _change_iptv_credentials(self):
-        server = self._active_server()
-        if not server:
-            return
-        if not _dialog().yesno("Conta IPTV local", "Trocar as credenciais IPTV salvas para %s neste Kodi?" % server.get("name", "servidor")):
-            return
-        credentials = self._ensure_iptv_credentials(server, force=True)
-        if credentials:
-            _notify("Credenciais IPTV atualizadas neste dispositivo.")
-
-    def _remove_iptv_credentials(self):
-        server = self._active_server()
-        if not server:
-            return
-        if _dialog().yesno("Remover conta IPTV", "Apagar as credenciais salvas para %s deste Kodi?" % server.get("name", "servidor")):
-            storage.clear_iptv_credentials(self.state, server.get("id"))
-            storage.save_state(self.state)
-            _notify("Credenciais IPTV apagadas deste perfil local.")
-
-    def _show_about(self):
-        message = ("NEXORA 0.1 · TV, filmes, séries, EPG e favoritos locais.\n\n"
-                   "O código e senha NEXORA são validados pela API. Usuário e senha Xtream ficam no perfil local deste Kodi; são protegidos por permissões do arquivo quando disponíveis, não são criptografados pelo addon e nunca vão ao GitHub.\n\n"
-                   "A conta IPTV e um stream em andamento são controlados pelo provedor, não pela revogação do NEXORA. O servidor inicial usa HTTP, se não houver HTTPS disponível.")
-        self._enter("SOBRE  ·  SEGURANÇA", [_make_row("OK", "back")], message, context={"title": "Privacidade e limites"})
 
     def run(self):
         self.doModal()
