@@ -2,8 +2,13 @@
 """Interface orbital NEXORA para o plugin de vídeo do Kodi."""
 from __future__ import absolute_import, unicode_literals
 
+import binascii
+import hashlib
+import hmac
 import os
+import re
 import sys
+import threading
 import time
 import unicodedata
 
@@ -93,9 +98,24 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         self.current_context = {}
         self.playback_resolved = False
         self.closed_by_user = False
+        self.parental_unlocked_until = 0
+        self.category_cache = {}
+        self.search_generation = 0
+        self.search_active = False
+        self.search_thread = None
+        self.search_completion = None
+        self.search_lock = threading.Lock()
+        self.window_id = None
+        self.setProperty("Nexora.Fanart", to_unicode(os.path.join(_addon_path(), "fanart.png")))
+        self.setProperty("Nexora.Spinner", to_unicode(os.path.join(_addon_path(), "resources", "media", "nexora-spinner.png")))
+        self.setProperty("Nexora.Busy", "false")
         self._show_home(push=False)
 
     def onInit(self):
+        try:
+            self.window_id = xbmcgui.getCurrentWindowId()
+        except Exception:
+            self.window_id = None
         self._render()
 
     def _render(self):
@@ -153,6 +173,12 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             pass
 
     def _back(self):
+        if self.search_active:
+            self.search_generation += 1
+            self.search_active = False
+            self.setProperty("Nexora.Busy", "false")
+            with self.search_lock:
+                self.search_completion = None
         if self.history:
             self.title, self.rows, self.details, self.current_art, self.current_context = self.history.pop()
             self._render()
@@ -165,6 +191,11 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             self._back()
 
     def onClick(self, control_id):
+        if int(control_id) == 1017:
+            self._finish_search()
+            return
+        if self.search_active:
+            return
         if int(control_id) != 1000:
             return
         try:
@@ -193,6 +224,7 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             return False
         result = self._api().activate(password)
         self.history = []
+        self.parental_unlocked_until = 0
         storage.put_session(self.state, result["access_token"], result["expires_in"],
                             result["refresh_token"], result["refresh_expires_in"], code=result.get("code"))
         self.server_list = []
@@ -208,6 +240,8 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
 
     def _clear_authorization(self):
         storage.clear_session(self.state)
+        self.parental_unlocked_until = 0
+        self.category_cache = {}
         self.server_list = []
         self.server_list_at = 0
         self.state.pop("server_metadata", None)
@@ -342,11 +376,14 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             _make_row("SÉRIES", "browse", {"kind": "series"}),
             _make_row("BUSCA DE FILMES E SÉRIES", "search"),
             _make_row("FAVORITOS", "favorites"),
+            _make_row("CONTROLE PARENTAL", "parental_menu"),
             _make_row("ESCOLHER SERVIDOR  ·  ATIVO: %s" % active_name, "server_menu"),
         ]
-        notice = "Acesso NEXORA conectado." if storage.get_cached_session(self.state) else "Entre com sua senha NEXORA para acessar os catálogos."
+        notice = "Servidor ativo: %s\nSelecione uma categoria para começar." % active_name
+        if not storage.get_cached_session(self.state):
+            notice = "Entre com sua senha NEXORA para acessar os catálogos."
         if not storage.get_cached_session(self.state) and storage.get_refresh_token(self.state):
-            notice = "Acesso NEXORA salvo. A sessão será renovada automaticamente ao acessar os catálogos."
+            notice = "A sessão NEXORA será renovada automaticamente ao acessar os catálogos."
         if not api.API_DEFAULT_BASE:
             notice = "VERSÃO DE DESENVOLVIMENTO: aguardando o domínio HTTPS permanente da API antes de liberar login e catálogo."
         self._enter("INÍCIO  ·  NEXORA", rows, notice, push=push)
@@ -364,6 +401,16 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             self._browse(payload.get("kind"))
         elif action == "search":
             self._search()
+        elif action == "parental_menu":
+            self._show_parental_menu()
+        elif action == "parental_set_pin":
+            self._set_parental_pin()
+        elif action == "parental_manage":
+            self._manage_parental_categories()
+        elif action == "parental_toggle":
+            self._toggle_parental_category(payload)
+        elif action == "search_complete":
+            self._finish_search()
         elif action == "category":
             self._open_category(payload)
         elif action == "page_next":
@@ -371,6 +418,8 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         elif action == "page_prev":
             self._show_stream_page(payload["kind"], payload["server"], payload["credentials"], payload["items"], max(0, payload["page"] - 1))
         elif action == "search_page":
+            if any(bool(item.get("_nexora_restricted")) for item in payload.get("items", [])) and not self._require_parental_pin():
+                return
             self._show_search_page(payload["server"], payload["credentials"], payload["items"], payload["page"], payload.get("query", ""))
         elif action == "item":
             self._open_item(payload)
@@ -391,6 +440,8 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         elif action == "server_select":
             self.state["active_server"] = payload.get("server", {}).get("id")
             storage.save_state(self.state)
+            self.parental_unlocked_until = 0
+            self.category_cache = {}
             self._show_home(push=False)
             _notify("Servidor ativo: %s" % payload.get("server", {}).get("name", "NEXORA"))
         elif action == "message":
@@ -406,7 +457,281 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         normalized = unicodedata.normalize("NFD", value)
         return "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
 
+    @classmethod
+    def _looks_adult_category(cls, name):
+        normalized = re.sub(r"[^a-z0-9+]+", " ", cls._search_key(name)).strip()
+        tokens = set(normalized.split())
+        return (any(token in tokens for token in ("adult", "adults", "adulto", "adultos", "adulta", "adultas",
+                                                   "xxx", "porn", "pornografia", "erotico", "eroticos", "erotica",
+                                                   "eroticas", "hentai", "sexo", "sexual", "sexuais"))
+                or bool(re.search(r"\b18(?:\+|\s+anos?)(?:\s|$)", normalized)))
+
+    def _parental_pin_configured(self):
+        config = self.state.get("parental_pin")
+        return isinstance(config, dict) and all(config.get(key) for key in ("salt", "digest", "iterations"))
+
+    @staticmethod
+    def _derive_parental_digest(pin, salt_hex, iterations):
+        salt = binascii.unhexlify(to_unicode(salt_hex).encode("ascii"))
+        pin_bytes = to_unicode(pin).encode("utf-8")
+        return hashlib.pbkdf2_hmac("sha256", pin_bytes, salt, int(iterations), dklen=32).hex()
+
+    def _verify_parental_pin(self, pin):
+        if not self._parental_pin_configured():
+            return False
+        config = self.state["parental_pin"]
+        try:
+            digest = self._derive_parental_digest(pin, config["salt"], config["iterations"])
+            return hmac.compare_digest(digest, to_unicode(config["digest"]))
+        except (TypeError, ValueError, binascii.Error):
+            return False
+
+    def _require_parental_pin(self, label="Digite o PIN de controle parental", force=False):
+        if not self._parental_pin_configured():
+            _dialog().ok("CONTROLE PARENTAL", "Configure primeiro um PIN em CONTROLE PARENTAL na tela inicial.")
+            return False
+        if not force and time.time() < self.parental_unlocked_until:
+            return True
+        pin = _text_input(label, hidden=True)
+        if _input_cancelled(pin):
+            return False
+        if not self._verify_parental_pin(pin):
+            self.parental_unlocked_until = 0
+            _dialog().ok("CONTROLE PARENTAL", "PIN incorreto. O conteúdo foi mantido bloqueado.")
+            return False
+        self.parental_unlocked_until = time.time() + 300
+        return True
+
+    def _set_parental_pin(self):
+        if self._parental_pin_configured() and not self._require_parental_pin("Digite o PIN atual", force=True):
+            return
+        pin = _text_input("Crie um PIN parental de 4 a 8 números", hidden=True)
+        if not pin or not pin.isdigit() or not 4 <= len(pin) <= 8:
+            _dialog().ok("CONTROLE PARENTAL", "O PIN precisa ter de 4 a 8 números.")
+            return
+        confirm = _text_input("Repita o novo PIN parental", hidden=True)
+        if pin != confirm:
+            _dialog().ok("CONTROLE PARENTAL", "Os PINs não coincidem. Nenhuma alteração foi salva.")
+            return
+        salt = os.urandom(16).hex()
+        iterations = 120000
+        self.state["parental_pin"] = {"salt": salt, "digest": self._derive_parental_digest(pin, salt, iterations),
+                                      "iterations": iterations}
+        self.parental_unlocked_until = time.time() + 300
+        storage.save_state(self.state)
+        _notify("PIN parental salvo somente neste Kodi.")
+        self._show_parental_menu()
+
+    def _show_parental_menu(self):
+        status = "PIN configurado neste aparelho." if self._parental_pin_configured() else "Configure um PIN de 4 a 8 números para proteger categorias adultas."
+        rows = [
+            _make_row("DEFINIR / ALTERAR PIN PARENTAL", "parental_set_pin"),
+            _make_row("PROTEGER / LIBERAR CATEGORIAS", "parental_manage"),
+            _make_row("VOLTAR AO INÍCIO", "home"),
+        ]
+        self._enter("CONTROLE PARENTAL", rows,
+                    status + "\nCategorias com indicação de adulto/18+/XXX são identificadas automaticamente; outras podem ser marcadas manualmente. O PIN não é enviado ao servidor.")
+
+    def _categories(self, server, credentials, kind):
+        key = (to_unicode(server.get("id", "")), to_unicode(kind))
+        cached = self.category_cache.get(key)
+        if cached and time.time() - cached[0] < 3600:
+            return cached[1]
+        result = xtream.categories(server, credentials, kind)
+        result = result if isinstance(result, list) else []
+        self.category_cache[key] = (time.time(), result)
+        return result
+
+    def _category_is_protected(self, server_id, kind, category_id, category_name=""):
+        category_id = to_unicode(category_id or "")
+        for rule in self.state.get("parental_rules", []):
+            if (rule.get("server_id"), rule.get("kind"), rule.get("category_id")) == (to_unicode(server_id), kind, category_id):
+                return bool(rule.get("protected"))
+        return self._looks_adult_category(category_name)
+
+    def _catalog_has_protected_categories(self, server, credentials, kinds):
+        server_id = to_unicode(server.get("id", ""))
+        for kind in kinds:
+            for category in self._categories(server, credentials, kind):
+                if not isinstance(category, dict):
+                    continue
+                category_id = category.get("category_id") or category.get("id")
+                category_name = category.get("category_name") or category.get("name") or ""
+                if category_id is not None and self._category_is_protected(server_id, kind, category_id, category_name):
+                    return True
+        return False
+
+    def _manage_parental_categories(self):
+        if not self._require_parental_pin("Confirme o PIN para alterar as categorias"):
+            return
+        server, credentials = self._need_server()
+        if not server:
+            return
+        labels = {"live": "TV", "movie": "FILME", "series": "SÉRIE"}
+        rows = []
+        for kind in ("live", "movie", "series"):
+            for category in self._categories(server, credentials, kind):
+                if not isinstance(category, dict):
+                    continue
+                category_id = category.get("category_id") or category.get("id")
+                name = category.get("category_name") or category.get("name") or "Categoria"
+                if category_id is None:
+                    continue
+                protected = self._category_is_protected(server.get("id", ""), kind, category_id, name)
+                status = "BLOQUEADA" if protected else "LIBERADA"
+                rows.append(_make_row("[%s] %s  ·  %s" % (status, labels[kind], to_unicode(name)), "parental_toggle",
+                    {"server_id": to_unicode(server.get("id", "")), "kind": kind,
+                     "category_id": to_unicode(category_id), "category_name": to_unicode(name),
+                     "protected": protected}))
+        if not rows:
+            rows.append(_make_row("Nenhuma categoria com identificador disponível", "message",
+                                  {"text": "O provedor não retornou categorias que possam ser configuradas."}))
+        self._enter("CATEGORIAS · CONTROLE PARENTAL", rows,
+                    "Servidor ativo: %s\nSelecione uma categoria para alternar entre bloqueada e liberada." % server.get("name", "NEXORA"))
+
+    def _toggle_parental_category(self, payload):
+        if not self._require_parental_pin("Confirme o PIN para alterar esta categoria"):
+            return
+        rules = self.state.setdefault("parental_rules", [])
+        identity = (payload.get("server_id"), payload.get("kind"), payload.get("category_id"))
+        protected = not bool(payload.get("protected"))
+        found = False
+        for rule in rules:
+            if (rule.get("server_id"), rule.get("kind"), rule.get("category_id")) == identity:
+                rule["protected"] = protected
+                found = True
+                break
+        if not found:
+            rules.append({"server_id": identity[0], "kind": identity[1], "category_id": identity[2],
+                          "protected": protected})
+        self.state["parental_rules"] = rules[:500]
+        storage.save_state(self.state)
+        self._manage_parental_categories()
+
+    def _payload_is_parental(self, payload):
+        if payload.get("parental_restricted") or payload.get("_nexora_restricted"):
+            return True
+        if self._looks_adult_category(payload.get("title") or payload.get("name") or ""):
+            return True
+        server_id = payload.get("server", {}).get("id", "")
+        kind = payload.get("kind", "")
+        if kind == "episode":
+            kind = "series"
+        category_id = payload.get("category_id") or payload.get("_nexora_category_id")
+        category_name = payload.get("category_name") or payload.get("_nexora_category_name", "")
+        if category_id not in (None, ""):
+            return self._category_is_protected(server_id, kind, category_id, category_name)
+        return False
+
+    def _authorize_media_payload(self, payload):
+        if not self._payload_is_parental(payload):
+            return True
+        return self._require_parental_pin()
+
+    def _tag_media_item(self, server, credentials, kind, item, fallback_category_id=None, fallback_category_name=""):
+        tagged = dict(item)
+        category_id = (item.get("category_id") or item.get("categoryId") or fallback_category_id or "")
+        category_name = to_unicode(fallback_category_name or "")
+        categories = self._categories(server, credentials, kind)
+        by_id = {}
+        for category in categories:
+            if not isinstance(category, dict):
+                continue
+            current_id = category.get("category_id") or category.get("id")
+            if current_id is not None:
+                by_id[to_unicode(current_id)] = to_unicode(category.get("category_name") or category.get("name") or "")
+        if category_id and not category_name:
+            category_name = by_id.get(to_unicode(category_id), "")
+        server_id = to_unicode(server.get("id", ""))
+        restricted = False
+        if category_id:
+            restricted = self._category_is_protected(server_id, kind, category_id, category_name)
+            if not category_name and by_id and to_unicode(category_id) not in by_id:
+                restricted = True
+        elif fallback_category_name:
+            restricted = self._category_is_protected(server_id, kind, fallback_category_id, category_name)
+        else:
+            # Xtream catalogs often omit category IDs from streams. If the provider
+            # has a protected category, treat unclassified results conservatively.
+            restricted = self._catalog_has_protected_categories(server, credentials, (kind,))
+        title_text = " ".join(to_unicode(item.get(key) or "") for key in ("name", "title", "o_name"))
+        restricted = restricted or self._looks_adult_category(title_text)
+        tagged["_nexora_category_id"] = to_unicode(category_id or "")
+        tagged["_nexora_category_name"] = category_name
+        tagged["_nexora_restricted"] = bool(restricted)
+        return tagged
+
+    def _search_worker(self, generation, server, credentials, query, check_parental=True):
+        try:
+            if check_parental and self._catalog_has_protected_categories(server, credentials, ("movie", "series")):
+                completion = {"generation": generation, "server": server, "credentials": credentials,
+                              "matches": [], "query": to_unicode(query).strip(), "error": None,
+                              "needs_parental_pin": True}
+            else:
+                completion = None
+            if completion is None:
+                needle = self._search_key(query).strip()
+                matches = []
+                for kind in ("movie", "series"):
+                    for item in xtream.streams(server, credentials, kind):
+                        if not isinstance(item, dict):
+                            continue
+                        searchable = " ".join(to_unicode(item.get(key) or "") for key in ("name", "title", "o_name"))
+                        if needle not in self._search_key(searchable):
+                            continue
+                        tagged = self._tag_media_item(server, credentials, kind, item)
+                        tagged["_nexora_kind"] = kind
+                        matches.append(tagged)
+                completion = {"generation": generation, "server": server, "credentials": credentials,
+                              "matches": matches, "query": to_unicode(query).strip(), "error": None}
+        except Exception as exc:
+            completion = {"generation": generation, "server": server, "credentials": credentials,
+                          "matches": [], "query": to_unicode(query).strip(), "error": exc}
+        with self.search_lock:
+            if generation != self.search_generation:
+                return
+            self.search_completion = completion
+        try:
+            command = "SendClick(1017,%s)" % int(self.window_id) if self.window_id is not None else "SendClick(1017)"
+            xbmc.executebuiltin(command)
+        except Exception:
+            pass
+
+    def _finish_search(self):
+        with self.search_lock:
+            completion = self.search_completion
+            self.search_completion = None
+        if not isinstance(completion, dict) or completion.get("generation") != self.search_generation:
+            return
+        if completion.get("needs_parental_pin"):
+            self.search_active = False
+            self.setProperty("Nexora.Busy", "false")
+            if not self._require_parental_pin("Confirme o PIN para pesquisar filmes e séries"):
+                return
+            self.search_active = True
+            self.setProperty("Nexora.Busy", "true")
+            self._render()
+            self.search_thread = threading.Thread(target=self._search_worker,
+                args=(self.search_generation, completion["server"], completion["credentials"], completion["query"], False),
+                name="NEXORA-search-authorized")
+            self.search_thread.daemon = True
+            self.search_thread.start()
+            return
+        self.search_active = False
+        self.setProperty("Nexora.Busy", "false")
+        if completion.get("error"):
+            _error(completion["error"])
+            return
+        matches = completion.get("matches") or []
+        if not matches:
+            _dialog().ok("NEXORA", "Nenhum filme ou série corresponde à busca.")
+            return
+        self._show_search_page(completion["server"], completion["credentials"], matches, 0,
+                               completion.get("query", ""))
+
     def _search(self, query=None):
+        if self.search_active:
+            return
         if query is None:
             query = _text_input("Buscar filmes e séries")
         # A cancelled/blank query must not make any catalog calls.
@@ -418,23 +743,26 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         server, credentials = self._need_server()
         if not server:
             return
-        matches = []
-        for kind in ("movie", "series"):
-            for item in xtream.streams(server, credentials, kind):
-                if not isinstance(item, dict):
-                    continue
-                searchable = " ".join(to_unicode(item.get(key) or "") for key in ("name", "title", "o_name"))
-                if needle not in self._search_key(searchable):
-                    continue
-                tagged = dict(item)
-                tagged["_nexora_kind"] = kind
-                matches.append(tagged)
-        if not matches:
-            _dialog().ok("NEXORA", "Nenhum filme ou série corresponde à busca.")
-            return
-        self._show_search_page(server, credentials, matches, 0, to_unicode(query).strip())
+        self.search_generation += 1
+        generation = self.search_generation
+        self.search_active = True
+        with self.search_lock:
+            self.search_completion = None
+        self.setProperty("Nexora.Busy", "true")
+        self._render()
+        self.search_thread = threading.Thread(target=self._search_worker,
+            args=(generation, server, credentials, to_unicode(query).strip()), name="NEXORA-search")
+        self.search_thread.daemon = True
+        try:
+            self.search_thread.start()
+        except Exception as exc:
+            self.search_active = False
+            self.setProperty("Nexora.Busy", "false")
+            _error(exc)
 
     def _show_search_page(self, server, credentials, items, page, query):
+        if any(isinstance(item, dict) and item.get("_nexora_restricted") for item in items) and not self._require_parental_pin():
+            return
         page = max(0, int(page or 0))
         start = page * PAGE_SIZE
         current = items[start:start + PAGE_SIZE]
@@ -450,8 +778,11 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             ext = to_unicode(item.get("container_extension") or "mp4")
             payload = {"kind": kind, "server": server, "credentials": credentials, "item": item,
                        "item_id": to_unicode(item_id), "title": name, "art": art, "plot": plot,
-                       "extension": ext}
-            rows.append(_make_row(("[FILME] " if kind == "movie" else "[SÉRIE] ") + name,
+                       "extension": ext, "category_id": item.get("_nexora_category_id", ""),
+                       "category_name": item.get("_nexora_category_name", ""),
+                       "parental_restricted": bool(item.get("_nexora_restricted"))}
+            prefix = "[PROTEGIDO] " if payload["parental_restricted"] else ""
+            rows.append(_make_row(prefix + ("[FILME] " if kind == "movie" else "[SÉRIE] ") + name,
                                   "item", payload, art, plot,
                                   {"title": name, "plot": plot, "mediatype": "video"}))
         if page > 0:
@@ -471,7 +802,7 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         server, credentials = self._need_server()
         if not server:
             return
-        data = xtream.categories(server, credentials, kind)
+        data = self._categories(server, credentials, kind)
         rows = [_make_row("Todos os itens", "category", {"kind": kind, "category_id": "", "server": server, "credentials": credentials})]
         for category in data:
             if not isinstance(category, dict):
@@ -479,19 +810,36 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             category_id = category.get("category_id") or category.get("id")
             name = category.get("category_name") or category.get("name") or "Categoria"
             if category_id is not None:
-                rows.append(_make_row(to_unicode(name), "category", {"kind": kind, "category_id": to_unicode(category_id), "server": server, "credentials": credentials}))
+                protected = self._category_is_protected(server.get("id", ""), kind, category_id, name)
+                label = "CATEGORIA PROTEGIDA · PIN NECESSÁRIO" if protected else to_unicode(name)
+                rows.append(_make_row(label, "category", {"kind": kind, "category_id": to_unicode(category_id),
+                    "category_name": to_unicode(name), "server": server, "credentials": credentials}))
         self._enter({"live": "TV AO VIVO  ·  CATEGORIAS", "movie": "FILMES  ·  CATEGORIAS", "series": "SÉRIES  ·  CATEGORIAS"}[kind], rows,
                     "Servidor ativo: %s\nEscolha uma categoria ou Todos os itens." % server.get("name", "NEXORA"))
 
     def _open_category(self, payload):
         kind, server, credentials = payload["kind"], payload["server"], payload["credentials"]
-        items = xtream.streams(server, credentials, kind, payload.get("category_id"))
+        category_id = payload.get("category_id", "")
+        category_name = payload.get("category_name", "")
+        if category_id in (None, ""):
+            if self._catalog_has_protected_categories(server, credentials, (kind,)) and not self._require_parental_pin():
+                return
+        elif self._category_is_protected(server.get("id", ""), kind, category_id, category_name):
+            if not self._require_parental_pin():
+                return
+        items = xtream.streams(server, credentials, kind, category_id)
         if not items:
             _dialog().ok("NEXORA", "O provedor não retornou itens para esta categoria.")
             return
+        for item in items:
+            if isinstance(item, dict):
+                item.update(self._tag_media_item(server, credentials, kind, item, category_id, category_name))
         self._show_stream_page(kind, server, credentials, items, 0)
 
     def _show_stream_page(self, kind, server, credentials, items, page):
+        if any(isinstance(item, dict) and (item.get("_nexora_restricted") or self._looks_adult_category(item.get("name", "")))
+               for item in items) and not self._require_parental_pin():
+            return
         page = max(0, int(page or 0))
         total = len(items)
         start = page * PAGE_SIZE
@@ -519,10 +867,14 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             if epg_info:
                 epg_clock = (epg_info.get("start", "") + "–" + epg_info.get("end", "")).strip("–")
                 epg_label = "  ·  %s%s%s" % (epg_clock, "  ", epg_info.get("title", ""))
+            restricted = bool(item.get("_nexora_restricted")) or self._looks_adult_category(name)
             data = {"kind": kind, "server": server, "credentials": credentials, "item": item,
                     "item_id": to_unicode(item_id), "title": to_unicode(name), "art": to_unicode(image),
-                    "plot": to_unicode(plot), "extension": to_unicode(ext), "epg": epg_info}
-            rows.append(_make_row(to_unicode(name) + epg_label, "item", data, image, plot, {"title": to_unicode(name), "plot": to_unicode(plot), "mediatype": "video"}))
+                    "plot": to_unicode(plot), "extension": to_unicode(ext), "epg": epg_info,
+                    "category_id": item.get("_nexora_category_id", item.get("category_id", "")),
+                    "category_name": item.get("_nexora_category_name", ""), "parental_restricted": restricted}
+            prefix = "[PROTEGIDO] " if restricted else ""
+            rows.append(_make_row(prefix + to_unicode(name) + epg_label, "item", data, image, plot, {"title": to_unicode(name), "plot": to_unicode(plot), "mediatype": "video"}))
         if page > 0:
             rows.insert(0, _make_row("◀ Página anterior", "page_prev", {"kind": kind, "server": server, "credentials": credentials, "items": items, "page": page}))
         if start + PAGE_SIZE < total:
@@ -532,6 +884,8 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         self._enter(context["title"], rows, "%s itens · página de até %s" % (total, PAGE_SIZE), context=context)
 
     def _open_item(self, payload):
+        if not self._authorize_media_payload(payload):
+            return
         kind = payload.get("kind")
         if kind == "series":
             self._show_series(payload)
@@ -559,6 +913,8 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
                     context={"title": payload.get("title", "")})
 
     def _show_epg(self, payload):
+        if not self._authorize_media_payload(payload):
+            return
         events = xtream.epg(payload["server"], payload["credentials"], payload["item_id"], limit=12)
         rows = []
         for event in events:
@@ -574,6 +930,8 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
                     context={"title": "Guia de programação"})
 
     def _show_series(self, payload):
+        if not self._authorize_media_payload(payload):
+            return
         full = xtream.details(payload["server"], payload["credentials"], "series", payload["item_id"])
         info = full.get("info", {}) if isinstance(full, dict) else {}
         episodes = full.get("episodes", {}) if isinstance(full, dict) else {}
@@ -608,6 +966,8 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
 
     def _play(self, payload):
         # Authorize every new playback and take credentials only from this fresh API response.
+        if not self._authorize_media_payload(payload):
+            return
         expected_code = payload.get("nexora_client", storage.get_session_code(self.state))
         servers = self._load_servers(force=True)
         if not servers:
@@ -641,6 +1001,8 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         self.close()
 
     def _toggle_favorite(self, payload):
+        if not self._authorize_media_payload(payload):
+            return
         favorites = storage.favorites(self.state)
         server_id = to_unicode(payload.get("server", {}).get("id", ""))
         item_id = to_unicode(payload.get("item_id", ""))
@@ -656,7 +1018,9 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         else:
             favorites.append({"server_id": server_id, "kind": kind, "item_id": item_id,
                               "title": payload.get("title", "Sem título"), "art": payload.get("art", ""),
-                              "plot": payload.get("plot", ""), "extension": payload.get("extension", "mp4")})
+                              "plot": payload.get("plot", ""), "extension": payload.get("extension", "mp4"),
+                              "category_id": to_unicode(payload.get("category_id", "")),
+                              "parental_restricted": bool(self._payload_is_parental(payload))})
             message = "Adicionado aos favoritos locais."
         self.state["favorites"] = favorites
         storage.save_state(self.state)
@@ -666,8 +1030,19 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
     def _show_favorites(self):
         servers = self._load_servers()
         by_id = dict((s.get("id"), s) for s in (servers or []))
+        favorites = storage.favorites(self.state)
+        for favorite in favorites:
+            server = by_id.get(favorite.get("server_id"))
+            if not server:
+                continue
+            credentials = self._server_credentials(server)
+            if credentials and (favorite.get("parental_restricted") or self._looks_adult_category(favorite.get("title", "")) or
+                    self._catalog_has_protected_categories(server, credentials, ("movie", "series") if favorite.get("kind") != "live" else ("live",))):
+                if not self._require_parental_pin("Confirme o PIN para abrir os favoritos"):
+                    return
+                break
         rows = []
-        for favorite in storage.favorites(self.state):
+        for favorite in favorites:
             server = by_id.get(favorite.get("server_id"))
             if not server:
                 continue
@@ -676,8 +1051,11 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
                 continue
             payload = {"kind": favorite.get("kind"), "server": server, "credentials": credentials,
                        "item_id": favorite.get("item_id"), "title": favorite.get("title", "Favorito"),
-                       "art": favorite.get("art", ""), "plot": favorite.get("plot", ""), "extension": favorite.get("extension", "mp4")}
-            rows.append(_make_row("★  " + payload["title"], "favorite_open", payload, payload["art"], payload["plot"]))
+                       "art": favorite.get("art", ""), "plot": favorite.get("plot", ""), "extension": favorite.get("extension", "mp4"),
+                       "category_id": favorite.get("category_id", ""),
+                       "parental_restricted": bool(favorite.get("parental_restricted"))}
+            prefix = "[PROTEGIDO] " if payload["parental_restricted"] else ""
+            rows.append(_make_row(prefix + "★  " + payload["title"], "favorite_open", payload, payload["art"], payload["plot"]))
         if not rows:
             rows.append(_make_row("Ainda não há favoritos neste perfil", "message", {"text": "Use Adicionar aos favoritos na página de detalhes de um canal, filme ou episódio."}))
         self._enter("FAVORITOS LOCAIS", rows, "Os favoritos são guardados somente neste Kodi.")

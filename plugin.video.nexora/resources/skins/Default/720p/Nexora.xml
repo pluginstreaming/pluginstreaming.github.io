@@ -3,6 +3,11 @@
   <defaultcontrol always="true">1000</defaultcontrol>
   <backgroundcolor>FF070709</backgroundcolor>
   <controls>
+    <control type="image" id="1016">
+      <description>Plano de fundo NEXORA em todas as telas e categorias</description>
+      <left>0</left><top>0</top><width>1280</width><height>720</height>
+      <texture>$INFO[Window.Property(Nexora.Fanart)]</texture><aspectratio>keep</aspectratio>
+    </control>
     <control type="image" id="1006">
       <description>Fundo escuro com gradiente</description>
       <left>0</left><top>0</top><width>1280</width><height>720</height>
@@ -78,6 +83,31 @@
     <control type="scrollbar" id="1008">
       <left>710</left><top>190</top><width>10</width><height>455</height>
       <orientation>vertical</orientation><showonepage>false</showonepage>
+    </control>
+    <control type="image" id="1013">
+      <description>Camada de espera da busca NEXORA</description>
+      <left>0</left><top>0</top><width>1280</width><height>720</height>
+      <texture>black.png</texture><colordiffuse>CC000000</colordiffuse>
+      <visible>String.IsEqual(Window.Property(Nexora.Busy),true)</visible>
+    </control>
+    <control type="image" id="1014">
+      <description>Logo NEXORA animado durante a busca</description>
+      <left>560</left><top>265</top><width>160</width><height>160</height>
+      <texture>$INFO[Window.Property(Nexora.Spinner)]</texture><aspectratio>keep</aspectratio>
+      <visible>String.IsEqual(Window.Property(Nexora.Busy),true)</visible>
+      <animation effect="rotate" start="0" end="360" time="1200" center="auto" loop="true" condition="String.IsEqual(Window.Property(Nexora.Busy),true)">Conditional</animation>
+    </control>
+    <control type="label" id="1015">
+      <description>Mensagem de espera da busca</description>
+      <left>390</left><top>445</top><width>500</width><height>48</height>
+      <font>font24</font><textcolor>FFFFFFFF</textcolor><align>center</align>
+      <label>BUSCANDO FILMES E SÉRIES...</label>
+      <visible>String.IsEqual(Window.Property(Nexora.Busy),true)</visible>
+    </control>
+    <control type="button" id="1017">
+      <description>Callback interno para concluir busca fora do thread visual</description>
+      <left>0</left><top>0</top><width>1</width><height>1</height>
+      <visible>false</visible><label></label><onclick>noop</onclick>
     </control>
   </controls>
 </window>

@@ -62,6 +62,27 @@ def load_state():
         data.pop("servers_cache_at", None)
         data.pop("nexora_code", None)
         result = dict((key, data[key]) for key in ("active_server", "favorites") if key in data)
+        parental_pin = data.get("parental_pin")
+        if isinstance(parental_pin, dict):
+            salt, digest = parental_pin.get("salt"), parental_pin.get("digest")
+            iterations = parental_pin.get("iterations")
+            if (isinstance(salt, (text_type, binary_type)) and len(salt) == 32
+                    and isinstance(digest, (text_type, binary_type)) and len(digest) == 64
+                    and isinstance(iterations, int) and 50000 <= iterations <= 200000
+                    and all(char in "0123456789abcdef" for char in to_unicode(salt).lower() + to_unicode(digest).lower())):
+                result["parental_pin"] = {"salt": to_unicode(salt).lower(), "digest": to_unicode(digest).lower(),
+                                          "iterations": iterations}
+        rules = data.get("parental_rules")
+        if isinstance(rules, list):
+            result["parental_rules"] = [
+                {"server_id": to_unicode(rule.get("server_id")), "kind": to_unicode(rule.get("kind")),
+                 "category_id": to_unicode(rule.get("category_id")), "protected": bool(rule.get("protected"))}
+                for rule in rules[:500] if isinstance(rule, dict)
+                and rule.get("kind") in ("live", "movie", "series")
+                and all(isinstance(rule.get(field), (text_type, binary_type)) and len(to_unicode(rule.get(field))) <= 256
+                        for field in ("server_id", "category_id"))
+                and isinstance(rule.get("protected"), bool)
+            ]
         session = data.get("session")
         if isinstance(session, dict):
             safe_session = {field: session[field] for field in
@@ -90,12 +111,14 @@ def save_state(data):
     active = data.get("active_server")
     if isinstance(active, (text_type, binary_type)):
         payload_data["active_server"] = active
-    favorite_fields = ("server_id", "kind", "item_id", "title", "art", "plot", "extension")
+    favorite_fields = ("server_id", "kind", "item_id", "title", "art", "plot", "extension", "category_id")
     saved_favorites = data.get("favorites")
     if isinstance(saved_favorites, list):
         payload_data["favorites"] = [
-            {field: favorite[field] for field in favorite_fields
-             if field in favorite and isinstance(favorite[field], (text_type, binary_type))}
+            dict({field: favorite[field] for field in favorite_fields
+                  if field in favorite and isinstance(favorite[field], (text_type, binary_type))},
+                 **({"parental_restricted": bool(favorite.get("parental_restricted"))}
+                    if "parental_restricted" in favorite else {}))
             for favorite in saved_favorites if isinstance(favorite, dict)
         ]
     session = data.get("session")
@@ -108,6 +131,26 @@ def save_state(data):
             {field: server[field] for field in ("id", "name", "api_type", "base_url", "epg_path")
              if field in server and isinstance(server[field], (text_type, binary_type))}
             for server in metadata if isinstance(server, dict)
+        ]
+    parental_pin = data.get("parental_pin")
+    if isinstance(parental_pin, dict):
+        salt, digest, iterations = parental_pin.get("salt"), parental_pin.get("digest"), parental_pin.get("iterations")
+        if (isinstance(salt, (text_type, binary_type)) and len(salt) == 32
+                and isinstance(digest, (text_type, binary_type)) and len(digest) == 64
+                and isinstance(iterations, int) and 50000 <= iterations <= 200000
+                and all(char in "0123456789abcdef" for char in to_unicode(salt).lower() + to_unicode(digest).lower())):
+            payload_data["parental_pin"] = {"salt": to_unicode(salt).lower(), "digest": to_unicode(digest).lower(),
+                                            "iterations": iterations}
+    rules = data.get("parental_rules")
+    if isinstance(rules, list):
+        payload_data["parental_rules"] = [
+            {"server_id": to_unicode(rule.get("server_id")), "kind": to_unicode(rule.get("kind")),
+             "category_id": to_unicode(rule.get("category_id")), "protected": bool(rule.get("protected"))}
+            for rule in rules[:500] if isinstance(rule, dict)
+            and rule.get("kind") in ("live", "movie", "series")
+            and all(isinstance(rule.get(field), (text_type, binary_type)) and len(to_unicode(rule.get(field))) <= 256
+                    for field in ("server_id", "category_id"))
+            and isinstance(rule.get("protected"), bool)
         ]
     payload = json.dumps(payload_data, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     try:

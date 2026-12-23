@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="plugin.video.nexora" name="NEXORA" version="0.2.0" provider-name="NEXORA">
+<addon id="plugin.video.nexora" name="NEXORA" version="0.3.0" provider-name="NEXORA">
   <requires><import addon="xbmc.python" version="3.0.0" /></requires>
   <extension point="xbmc.python.pluginsource" library="default.py"><provides>video</provides></extension>
   <extension point="xbmc.addon.metadata">
-    <summary lang="pt_BR">NEXORA: TV, filmes, séries, busca e favoritos.</summary>
-    <description lang="pt_BR">Addon de vídeo com senha NEXORA individual, acesso renovado entre reinicializações, busca de filmes e séries, catálogo Xtream e programação EPG. Contas IPTV compartilhadas por servidor são fornecidas pela API autenticada; o ZIP não contém essas credenciais nem token GitHub.</description>
-    <news lang="pt_BR">Busca de filmes e séries. Menu simplificado. Ativação apenas por senha NEXORA e renovação automática de sessão. Conta compartilhada por servidor sem digitação de credenciais IPTV no Kodi.</news>
+    <summary lang="pt_BR">NEXORA: TV, filmes, séries, busca, favoritos e controle parental.</summary>
+    <description lang="pt_BR">Addon de vídeo com senha NEXORA individual, categorias parentais protegidas por PIN local, busca de filmes e séries com indicador animado, fundo NEXORA, catálogo Xtream e EPG. Contas IPTV compartilhadas por servidor são fornecidas pela API autenticada; o ZIP não contém essas credenciais nem token GitHub.</description>
+    <news lang="pt_BR">Controle parental por PIN local e categorias protegidas; busca assíncrona com logo animado; fanart NEXORA em todas as telas; remoção do aviso de conexão na tela inicial.</news>
     <language>pt_BR</language><platform>all</platform><license>Proprietary</license>
     <assets><icon>icon.png</icon><fanart>fanart.png</fanart></assets>
   </extension>
