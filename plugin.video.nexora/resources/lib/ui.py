@@ -81,6 +81,26 @@ def _make_row(label, action, payload=None, art="", plot="", info=None):
             "art": to_unicode(art or ""), "plot": to_unicode(plot or ""), "info": info or {}}
 
 
+class _NexoraPlayer(xbmc.Player):
+    """Keep a Kodi player callback alive until the startup splash is dismissed."""
+    def __init__(self, window, generation):
+        xbmc.Player.__init__(self)
+        self.window = window
+        self.generation = generation
+
+    def onAVStarted(self):
+        self.window._queue_playback_event("started", self.generation)
+
+    def onPlayBackError(self):
+        self.window._queue_playback_event("error", self.generation)
+
+    def onPlayBackStopped(self):
+        self.window._queue_playback_event("stopped", self.generation)
+
+    def onPlayBackEnded(self):
+        self.window._queue_playback_event("ended", self.generation)
+
+
 class NexoraWindow(xbmcgui.WindowXMLDialog):
     def _initialize(self, handle):
         # Keep Kodi's native constructor and initializer untouched across runtimes.
@@ -106,9 +126,19 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         self.search_completion = None
         self.search_lock = threading.Lock()
         self.window_id = None
+        self.category_name_index = {}
+        self.playback_generation = 0
+        self.playback_pending = False
+        self.playback_started = False
+        self.playback_pending_event = None
+        self.playback_event_lock = threading.Lock()
+        self.playback_timer = None
+        self.playback_player = None
         self.setProperty("Nexora.Fanart", to_unicode(os.path.join(_addon_path(), "fanart.png")))
         self.setProperty("Nexora.Spinner", to_unicode(os.path.join(_addon_path(), "resources", "media", "nexora-spinner.png")))
+        self.setProperty("Nexora.PlaybackLogo", to_unicode(os.path.join(_addon_path(), "resources", "media", "nexora-logo.png")))
         self.setProperty("Nexora.Busy", "false")
+        self.setProperty("Nexora.PlaybackBusy", "false")
         self._show_home(push=False)
 
     def onInit(self):
@@ -173,6 +203,10 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             pass
 
     def _back(self):
+        if self.playback_pending:
+            self._cancel_playback_overlay()
+            self.close()
+            return
         if self.search_active:
             self.search_generation += 1
             self.search_active = False
@@ -190,9 +224,25 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         if action_id in (getattr(xbmcgui, "ACTION_NAV_BACK", 92), getattr(xbmcgui, "ACTION_PREVIOUS_MENU", 10)):
             self._back()
 
+    def onClose(self):
+        if self.search_active:
+            self.search_generation += 1
+            self.search_active = False
+            with self.search_lock:
+                self.search_completion = None
+        try:
+            self.setProperty("Nexora.Busy", "false")
+        except Exception:
+            pass
+        self._cancel_playback_overlay()
+
     def onClick(self, control_id):
-        if int(control_id) == 1017:
+        control_id = int(control_id)
+        if control_id == 1017:
             self._finish_search()
+            return
+        if control_id == 1018:
+            self._finish_playback_event()
             return
         if self.search_active:
             return
@@ -225,6 +275,8 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         result = self._api().activate(password)
         self.history = []
         self.parental_unlocked_until = 0
+        self.category_cache = {}
+        self.category_name_index = {}
         storage.put_session(self.state, result["access_token"], result["expires_in"],
                             result["refresh_token"], result["refresh_expires_in"], code=result.get("code"))
         self.server_list = []
@@ -242,6 +294,7 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         storage.clear_session(self.state)
         self.parental_unlocked_until = 0
         self.category_cache = {}
+        self.category_name_index = {}
         self.server_list = []
         self.server_list_at = 0
         self.state.pop("server_metadata", None)
@@ -425,6 +478,8 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             self._open_item(payload)
         elif action == "play":
             self._play(payload)
+        elif action == "plot":
+            _dialog().textviewer(payload.get("title", "Sinopse completa"), payload.get("plot", ""))
         elif action == "epg":
             self._show_epg(payload)
         elif action == "series":
@@ -442,6 +497,7 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             storage.save_state(self.state)
             self.parental_unlocked_until = 0
             self.category_cache = {}
+            self.category_name_index = {}
             self._show_home(push=False)
             _notify("Servidor ativo: %s" % payload.get("server", {}).get("name", "NEXORA"))
         elif action == "message":
@@ -540,6 +596,7 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         result = xtream.categories(server, credentials, kind)
         result = result if isinstance(result, list) else []
         self.category_cache[key] = (time.time(), result)
+        self.category_name_index.pop(key, None)
         return result
 
     def _category_is_protected(self, server_id, kind, category_id, category_name=""):
@@ -632,14 +689,17 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         tagged = dict(item)
         category_id = (item.get("category_id") or item.get("categoryId") or fallback_category_id or "")
         category_name = to_unicode(fallback_category_name or "")
-        categories = self._categories(server, credentials, kind)
-        by_id = {}
-        for category in categories:
-            if not isinstance(category, dict):
-                continue
-            current_id = category.get("category_id") or category.get("id")
-            if current_id is not None:
-                by_id[to_unicode(current_id)] = to_unicode(category.get("category_name") or category.get("name") or "")
+        index_key = (to_unicode(server.get("id", "")), to_unicode(kind))
+        by_id = self.category_name_index.get(index_key)
+        if by_id is None:
+            by_id = {}
+            for category in self._categories(server, credentials, kind):
+                if not isinstance(category, dict):
+                    continue
+                current_id = category.get("category_id") or category.get("id")
+                if current_id is not None:
+                    by_id[to_unicode(current_id)] = to_unicode(category.get("category_name") or category.get("name") or "")
+            self.category_name_index[index_key] = by_id
         if category_id and not category_name:
             category_name = by_id.get(to_unicode(category_id), "")
         server_id = to_unicode(server.get("id", ""))
@@ -663,6 +723,14 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
 
     def _search_worker(self, generation, server, credentials, query, check_parental=True):
         try:
+            if server is None:
+                server = self._active_server()
+            if not server:
+                raise xtream.XtreamError("Sua lista de servidores está vazia ou indisponível. Peça ao administrador para verificar a configuração.")
+            if credentials is None:
+                credentials = self._server_credentials(server)
+            if not credentials:
+                raise xtream.XtreamError("A conta compartilhada não está configurada para este servidor. Fale com o administrador.")
             if check_parental and self._catalog_has_protected_categories(server, credentials, ("movie", "series")):
                 completion = {"generation": generation, "server": server, "credentials": credentials,
                               "matches": [], "query": to_unicode(query).strip(), "error": None,
@@ -673,7 +741,11 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
                 needle = self._search_key(query).strip()
                 matches = []
                 for kind in ("movie", "series"):
+                    if generation != self.search_generation or not self.search_active:
+                        return
                     for item in xtream.streams(server, credentials, kind):
+                        if generation != self.search_generation or not self.search_active:
+                            return
                         if not isinstance(item, dict):
                             continue
                         searchable = " ".join(to_unicode(item.get(key) or "") for key in ("name", "title", "o_name"))
@@ -688,14 +760,20 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             completion = {"generation": generation, "server": server, "credentials": credentials,
                           "matches": [], "query": to_unicode(query).strip(), "error": exc}
         with self.search_lock:
-            if generation != self.search_generation:
+            if generation != self.search_generation or not self.search_active:
                 return
             self.search_completion = completion
         try:
-            command = "SendClick(1017,%s)" % int(self.window_id) if self.window_id is not None else "SendClick(1017)"
+            # Kodi 19.x C++ signature: SendClick(windowId, controlId).
+            command = "SendClick(%s,1017)" % int(self.window_id) if self.window_id is not None else "SendClick(1017)"
             xbmc.executebuiltin(command)
         except Exception:
-            pass
+            # A legacy one-argument fallback targets the active dialog.
+            if self.window_id is not None:
+                try:
+                    xbmc.executebuiltin("SendClick(1017)")
+                except Exception:
+                    pass
 
     def _finish_search(self):
         with self.search_lock:
@@ -715,7 +793,12 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
                 args=(self.search_generation, completion["server"], completion["credentials"], completion["query"], False),
                 name="NEXORA-search-authorized")
             self.search_thread.daemon = True
-            self.search_thread.start()
+            try:
+                self.search_thread.start()
+            except Exception as exc:
+                self.search_active = False
+                self.setProperty("Nexora.Busy", "false")
+                _error(exc)
             return
         self.search_active = False
         self.setProperty("Nexora.Busy", "false")
@@ -740,8 +823,12 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         needle = self._search_key(query).strip()
         if not needle:
             return
-        server, credentials = self._need_server()
-        if not server:
+        # Ask for a password only on the Kodi UI thread; existing sessions and
+        # server/catalog requests then resolve in the worker so the splash animates.
+        if not storage.get_cached_session(self.state) and not storage.get_refresh_token(self.state):
+            if not self._login():
+                return
+        if not self.server_list and not storage.get_cached_session(self.state) and not storage.get_refresh_token(self.state):
             return
         self.search_generation += 1
         generation = self.search_generation
@@ -751,7 +838,7 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
         self.setProperty("Nexora.Busy", "true")
         self._render()
         self.search_thread = threading.Thread(target=self._search_worker,
-            args=(generation, server, credentials, to_unicode(query).strip()), name="NEXORA-search")
+            args=(generation, None, None, to_unicode(query).strip()), name="NEXORA-search")
         self.search_thread.daemon = True
         try:
             self.search_thread.start()
@@ -902,6 +989,10 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             except Exception:
                 pass
         actions = [_make_row("▶  REPRODUZIR", "play", payload)]
+        plot = to_unicode(payload.get("plot") or "")
+        if plot:
+            actions.append(_make_row("LER SINOPSE COMPLETA", "plot",
+                                     {"title": payload.get("title", "Sinopse"), "plot": plot}))
         if kind == "live":
             actions.insert(0, _make_row("PROGRAMAÇÃO DO CANAL  ·  EPG", "epg", payload))
             current = payload.get("epg") or {}
@@ -961,8 +1052,69 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
                                        "plot": episode_info.get("plot", "") if isinstance(episode_info, dict) else plot,
                                        "art": episode_info.get("movie_image", art) if isinstance(episode_info, dict) else art})
                 rows.append(_make_row("    %s" % episode_title, "item", season_payload, season_payload.get("art", ""), season_payload.get("plot", "")))
+        if plot:
+            rows.insert(0, _make_row("LER SINOPSE COMPLETA", "plot",
+                                     {"title": payload.get("title", "Série"), "plot": plot}))
         self._enter("SÉRIE  ·  " + payload.get("title", "Episódios"), rows, plot or "Sinopse não informada pelo servidor.", art,
                     context={"title": payload.get("title", "Série")})
+
+    def _queue_playback_event(self, event, generation):
+        with self.playback_event_lock:
+            if not self.playback_pending or generation != self.playback_generation:
+                return
+            if self.playback_pending_event is not None:
+                return
+            self.playback_pending_event = event
+        try:
+            command = "SendClick(%s,1018)" % int(self.window_id) if self.window_id is not None else "SendClick(1018)"
+            xbmc.executebuiltin(command)
+        except Exception:
+            if self.window_id is not None:
+                try:
+                    xbmc.executebuiltin("SendClick(1018)")
+                except Exception:
+                    pass
+
+    def _finish_playback_event(self):
+        with self.playback_event_lock:
+            event = self.playback_pending_event
+            self.playback_pending_event = None
+        if not self.playback_pending or not event:
+            return
+        self._cancel_playback_overlay()
+        if event == "started":
+            self.close()
+        else:
+            self.playback_resolved = False
+            self.close()
+            if event == "timeout":
+                _notify("O conteúdo não iniciou em 60 segundos. Verifique o servidor e tente novamente.",
+                        icon=xbmcgui.NOTIFICATION_WARNING)
+            else:
+                _notify("O Kodi não conseguiu iniciar este conteúdo. Tente novamente ou fale com o administrador.",
+                        icon=xbmcgui.NOTIFICATION_WARNING)
+
+    def _cancel_playback_overlay(self):
+        self.playback_generation += 1
+        self.playback_pending = False
+        self.playback_started = False
+        with self.playback_event_lock:
+            self.playback_pending_event = None
+        timer = self.playback_timer
+        self.playback_timer = None
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+        self.playback_player = None
+        try:
+            self.setProperty("Nexora.PlaybackBusy", "false")
+        except Exception:
+            pass
+
+    def _playback_timeout(self, generation):
+        self._queue_playback_event("timeout", generation)
 
     def _play(self, payload):
         # Authorize every new playback and take credentials only from this fresh API response.
@@ -996,9 +1148,22 @@ class NexoraWindow(xbmcgui.WindowXMLDialog):
             item.setInfo("video", {"title": payload.get("title", "NEXORA"), "plot": payload.get("plot", ""), "mediatype": "video"})
         except Exception:
             pass
-        xbmc.Player().play(path, item)
+        self.playback_generation += 1
+        generation = self.playback_generation
+        self.playback_pending = True
+        self.playback_started = False
+        self.playback_pending_event = None
+        self.setProperty("Nexora.PlaybackBusy", "true")
+        try:
+            self.playback_player = _NexoraPlayer(self, generation)
+            self.playback_timer = threading.Timer(60.0, self._playback_timeout, args=(generation,))
+            self.playback_timer.daemon = True
+            self.playback_timer.start()
+            self.playback_player.play(path, item)
+        except Exception:
+            self._cancel_playback_overlay()
+            raise
         self.playback_resolved = True
-        self.close()
 
     def _toggle_favorite(self, payload):
         if not self._authorize_media_payload(payload):

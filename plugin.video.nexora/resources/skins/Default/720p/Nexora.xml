@@ -15,7 +15,7 @@
     </control>
     <control type="image" id="1005">
       <description>Poster ou arte do item</description>
-      <left>785</left><top>225</top><width>430</width><height>255</height>
+      <left>750</left><top>198</top><width>500</width><height>310</height>
       <texture></texture><aspectratio>keep</aspectratio><visible>!String.IsEmpty(Window.Property(Nexora.Art))</visible>
     </control>
     <control type="image" id="1007">
@@ -65,19 +65,19 @@
       </focusedlayout>
     </control>
     <control type="label" id="1004">
-      <left>785</left><top>145</top><width>430</width><height>72</height>
+      <left>750</left><top>125</top><width>500</width><height>65</height>
       <font>font24</font><textcolor>FFFFFFFF</textcolor><wrapmultiline>true</wrapmultiline><label></label>
     </control>
     <control type="textbox" id="1009">
-      <left>785</left><top>495</top><width>430</width><height>125</height>
+      <left>750</left><top>520</top><width>500</width><height>140</height>
       <font>font16</font><textcolor>FFE8E8EB</textcolor><autoscroll>false</autoscroll>
     </control>
     <control type="image" id="1011">
-      <left>785</left><top>634</top><width>430</width><height>3</height>
+      <left>750</left><top>667</top><width>500</width><height>3</height>
       <texture>black.png</texture><colordiffuse>FFFF183F</colordiffuse>
     </control>
     <control type="label" id="1012">
-      <left>785</left><top>645</top><width>430</width><height>30</height>
+      <left>750</left><top>678</top><width>500</width><height>28</height>
       <font>font13</font><textcolor>FFB4B4BB</textcolor><label>Selecione um item · Voltar para retornar</label>
     </control>
     <control type="scrollbar" id="1008">
@@ -104,9 +104,40 @@
       <label>BUSCANDO FILMES E SÉRIES...</label>
       <visible>String.IsEqual(Window.Property(Nexora.Busy),true)</visible>
     </control>
+    <control type="image" id="1019">
+      <description>Camada escura enquanto o Kodi abre o stream selecionado</description>
+      <left>0</left><top>0</top><width>1280</width><height>720</height>
+      <texture>black.png</texture><colordiffuse>EE000000</colordiffuse>
+      <visible>String.IsEqual(Window.Property(Nexora.PlaybackBusy),true)</visible>
+    </control>
+    <control type="image" id="1020">
+      <description>Logo horizontal NEXORA no splash de reprodução</description>
+      <left>390</left><top>175</top><width>500</width><height>280</height>
+      <texture>$INFO[Window.Property(Nexora.PlaybackLogo)]</texture><aspectratio>keep</aspectratio>
+      <visible>String.IsEqual(Window.Property(Nexora.PlaybackBusy),true)</visible>
+    </control>
+    <control type="image" id="1021">
+      <description>Emblema NEXORA animado durante a inicialização do stream</description>
+      <left>565</left><top>395</top><width>150</width><height>150</height>
+      <texture>$INFO[Window.Property(Nexora.Spinner)]</texture><aspectratio>keep</aspectratio>
+      <visible>String.IsEqual(Window.Property(Nexora.PlaybackBusy),true)</visible>
+      <animation effect="rotate" start="0" end="360" time="1400" center="auto" loop="true" condition="String.IsEqual(Window.Property(Nexora.PlaybackBusy),true)">Conditional</animation>
+    </control>
+    <control type="label" id="1022">
+      <description>Mensagem do splash de playback</description>
+      <left>340</left><top>565</top><width>600</width><height>50</height>
+      <font>font24</font><textcolor>FFFFFFFF</textcolor><align>center</align>
+      <label>ABRINDO CONTEÚDO...</label>
+      <visible>String.IsEqual(Window.Property(Nexora.PlaybackBusy),true)</visible>
+    </control>
     <control type="button" id="1017">
       <description>Callback interno para concluir busca fora do thread visual</description>
       <left>0</left><top>0</top><width>1</width><height>1</height>
+      <visible>false</visible><label></label><onclick>noop</onclick>
+    </control>
+    <control type="button" id="1018">
+      <description>Callback interno para concluir splash após evento do player Kodi</description>
+      <left>1</left><top>1</top><width>1</width><height>1</height>
       <visible>false</visible><label></label><onclick>noop</onclick>
     </control>
   </controls>
